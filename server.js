@@ -52,12 +52,11 @@ async function supabaseRest(schema, restPath, options = {}) {
   }
   if (prefer) headers.Prefer = prefer;
 
-  const resp = await fetch(`${SUPABASE_URL}/rest/v1/${restPath}`, {
+  return fetch(`${SUPABASE_URL}/rest/v1/${restPath}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  return resp;
 }
 
 async function verifyUserToken(req) {
@@ -127,6 +126,160 @@ async function resolveClientWhatsAppInstance() {
   return crmCfg?.instance_name || admCfg?.whatsapp_client_instance || '';
 }
 
+async function writeAiAuditLog(entry) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) return;
+  await supabaseRest('adm', 'ai_audit_logs', {
+    method: 'POST',
+    prefer: 'return=minimal',
+    body: [entry],
+  });
+}
+
+async function buildDatabaseContextSnapshot() {
+  const year = new Date().getFullYear();
+  const today = new Date().toISOString().slice(0, 10);
+
+  const [stuRes, teaRes, subRes, enrRes, instRes, evRes] = await Promise.all([
+    supabaseRest(
+      'adm',
+      'students?select=id,registration_number,full_name,whatsapp,guardian_name,guardian_whatsapp,active,received_handout,pedagogical_level&order=full_name&limit=300'
+    ),
+    supabaseRest('adm', 'teachers?select=id,full_name,monthly_rent,is_partner_owner,active&limit=100'),
+    supabaseRest('adm', 'subjects?select=id,code,name&eq.active=true'),
+    supabaseRest(
+      'adm',
+      `enrollments?select=id,student_id,course_id,teacher_id,modality,net_monthly_fee,discount_pct,status&academic_year=eq.${year}&status=eq.active&limit=600`
+    ),
+    supabaseRest(
+      'adm',
+      `installments?select=id,student_id,billing_scope,reference_month,due_date,net_amount,status&academic_year=eq.${year}&status=in.(pending,overdue)&order=due_date&limit=500`
+    ),
+    supabaseRest(
+      'adm',
+      `calendar_events?select=id,title,student_id,teacher_id,event_date,start_time,end_time,status&event_date=gte.${today}&status=eq.scheduled&order=event_date&limit=80`
+    ),
+  ]);
+
+  const students = stuRes.ok ? await stuRes.json() : [];
+  const teachers = teaRes.ok ? await teaRes.json() : [];
+  const subjects = subRes.ok ? await subRes.json() : [];
+  const enrollments = enrRes.ok ? await enrRes.json() : [];
+  const pendingInstallments = instRes.ok ? await instRes.json() : [];
+  const upcomingEvents = evRes.ok ? await evRes.json() : [];
+
+  return {
+    today,
+    academicYear: year,
+    students,
+    teachers,
+    subjects,
+    enrollments,
+    pendingInstallments,
+    upcomingEvents,
+  };
+}
+
+async function runOpenRouterAssistant({ userMessage, history = [], attachmentDataUrl, context }) {
+  const apiKey = await getSecretValue('openrouter_api_key', process.env.OPENROUTER_API_KEY);
+  if (!apiKey) {
+    throw new Error(
+      'Chave API do OpenRouter não configurada. Adicione em Configurações > API OpenRouter.'
+    );
+  }
+
+  const cfgResp = await supabaseRest('adm', 'settings?id=eq.true&select=openrouter_model');
+  const model =
+    (cfgResp.ok ? (await cfgResp.json())?.[0]?.openrouter_model : null) ||
+    'google/gemini-2.5-flash';
+
+  const systemPrompt = `Você é o Assistente Administrativo e Financeiro do HP Academy (módulo ADM).
+Responda SEMPRE em português do Brasil, de forma objetiva, clara e baseada EXCLUSIVAMENTE nos dados reais fornecidos em CONTEXTO_BD.
+
+REGRAS DE SEGURANÇA INEGOCIÁVEIS:
+1. PROIBIDO deletar registros (DELETE), executar ações em massa ou alterar regras financeiras/combos. Se pedirem isso, recuse educadamente explicando a restrição de segurança.
+2. EXECUÇÃO DIRETA (pode retornar em direct_action se o usuário pedir explicitamente):
+   - "mark_handout": marcar entrega de apostila de 1 aluno ({ student_id, student_name, received_handout: true })
+   - "add_student_note": adicionar observação leve na ficha de 1 aluno ({ student_id, student_name, note })
+3. EXECUÇÃO ASSISTIDA (OBRIGATÓRIO retornar em action_card para confirmação humana):
+   - "pay_installment": ao analisar comprovante de pagamento (imagem/PDF) ou pedido de baixa de parcela ({ installment_id, student_id, student_name, billing_scope, reference_month, amount, summary })
+   - "schedule_particular": agendar aula particular ({ title, student_id, student_name, teacher_id, teacher_name, event_date, start_time, end_time, summary })
+   - "open_billing": preparar disparo de cobrança para 1 aluno ({ student_id, student_name, summary })
+   - "prefill_student": pré-preencher cadastro de novo aluno ({ full_name, whatsapp, guardian_name, summary })
+
+FORMATO DE RESPOSTA OBRIGATÓRIO (JSON puro, sem markdown fora do JSON):
+{
+  "reply": "texto claro em português respondendo ao usuário",
+  "direct_action": null | { "type": "mark_handout" | "add_student_note", "payload": { ... } },
+  "action_card": null | {
+    "type": "pay_installment" | "schedule_particular" | "open_billing" | "prefill_student",
+    "title": "título curto do card",
+    "summary": "resumo do que será executado ao confirmar",
+    "payload": { ... }
+  }
+}
+
+CONTEXTO_BD:
+${JSON.stringify(context)}`;
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+  ];
+
+  if (attachmentDataUrl && typeof attachmentDataUrl === 'string') {
+    messages.push({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text:
+            userMessage ||
+            'Analise este comprovante de pagamento, identifique o aluno/responsável, valor e mês correspondente em pendingInstallments e proponha um action_card de pay_installment.',
+        },
+        {
+          type: 'image_url',
+          image_url: { url: attachmentDataUrl },
+        },
+      ],
+    });
+  } else {
+    messages.push({ role: 'user', content: userMessage });
+  }
+
+  const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      'HTTP-Referer': 'https://adm.hpacademy.com.br',
+      'X-Title': 'HP Academy ADM',
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      response_format: { type: 'json_object' },
+      temperature: 0.2,
+    }),
+  });
+
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error(data?.error?.message || `Erro OpenRouter (${resp.status}).`);
+  }
+
+  const rawContent = data?.choices?.[0]?.message?.content || '{}';
+  try {
+    const parsed = JSON.parse(rawContent);
+    return {
+      reply: parsed.reply || 'Pronto! Como posso ajudar?',
+      direct_action: parsed.direct_action || null,
+      action_card: parsed.action_card || null,
+    };
+  } catch {
+    return { reply: rawContent, direct_action: null, action_card: null };
+  }
+}
+
 async function handleAsaasWebhook(req, res) {
   const body = await readJsonBody(req);
   const event = body?.event;
@@ -154,20 +307,237 @@ async function handleAsaasWebhook(req, res) {
   return sendJson(res, 200, { received: true });
 }
 
+// Webhook da Segunda Instância Evolution API (Equipe consultando o sistema via WhatsApp)
+async function handleTeamWhatsAppWebhook(req, res) {
+  const body = await readJsonBody(req);
+  const msgData = body?.data;
+  const key = msgData?.key;
+
+  if (!key || key.fromMe) {
+    return sendJson(res, 200, { ok: true, ignored: true });
+  }
+
+  const remoteJid = String(key.remoteJid || '');
+  const senderPhone = remoteJid.replace(/@.*/, '').replace(/\D/g, '');
+  const text =
+    msgData?.message?.conversation ||
+    msgData?.message?.extendedTextMessage?.text ||
+    '';
+
+  if (!senderPhone || !text.trim()) {
+    return sendJson(res, 200, { ok: true, ignored: true });
+  }
+
+  // Autorização estrita: só responde telefones cadastrados na equipe (crm.profiles)
+  const profResp = await supabaseRest(
+    'crm',
+    `profiles?phone=eq.${encodeURIComponent(senderPhone)}&select=id,full_name`
+  );
+  const profile = profResp.ok ? (await profResp.json())?.[0] : null;
+  if (!profile) {
+    return sendJson(res, 200, { ok: true, unauthorized_sender: true });
+  }
+
+  const cfgResp = await supabaseRest('adm', 'settings?id=eq.true&select=whatsapp_team_instance');
+  const teamInstance = cfgResp.ok ? (await cfgResp.json())?.[0]?.whatsapp_team_instance : '';
+  if (!teamInstance || !EVOLUTION_API_URL || !EVOLUTION_API_KEY) {
+    return sendJson(res, 200, { ok: true, missing_team_instance: true });
+  }
+
+  try {
+    const context = await buildDatabaseContextSnapshot();
+    const aiResult = await runOpenRouterAssistant({
+      userMessage: text.trim(),
+      context,
+    });
+
+    await fetch(`${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(teamInstance)}`, {
+      method: 'POST',
+      headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ number: senderPhone, text: aiResult.reply }),
+    });
+  } catch (err) {
+    console.error('[Team WhatsApp AI Error]', err);
+  }
+
+  return sendJson(res, 200, { ok: true });
+}
+
 async function handleApi(req, res, pathname) {
   if (pathname === '/api/health' && req.method === 'GET') {
     return sendJson(res, 200, { ok: true, service: 'hp-academy-adm' });
   }
 
-  // Webhook público do Asaas (baixa automática de cobranças SSA)
+  // Webhooks públicos
   if (pathname === '/api/asaas/webhook' && req.method === 'POST') {
     return handleAsaasWebhook(req, res);
+  }
+  if (pathname === '/api/whatsapp/team-webhook' && req.method === 'POST') {
+    return handleTeamWhatsAppWebhook(req, res);
   }
 
   // Rotas autenticadas (JWT Supabase)
   const user = await verifyUserToken(req);
   if (!user) {
     return sendJson(res, 401, { error: 'Sessão inválida ou não autenticada.' });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Assistente Conversacional IA (OpenRouter)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/ai/chat' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const { message, history, attachmentDataUrl, userName } = body;
+
+    const context = await buildDatabaseContextSnapshot();
+    const ai = await runOpenRouterAssistant({
+      userMessage: message || '',
+      history: Array.isArray(history) ? history : [],
+      attachmentDataUrl: attachmentDataUrl || null,
+      context,
+    });
+
+    // Execução direta segura (apenas registros leves permitidos)
+    if (ai.direct_action?.type === 'mark_handout' && ai.direct_action.payload?.student_id) {
+      const sid = ai.direct_action.payload.student_id;
+      await supabaseRest('adm', `students?id=eq.${encodeURIComponent(sid)}`, {
+        method: 'PATCH',
+        body: { received_handout: true },
+      });
+      await writeAiAuditLog({
+        user_id: user.id,
+        user_name: userName || user.email || 'Equipe',
+        execution_mode: 'direct',
+        action_type: 'mark_handout',
+        target_table: 'adm.students',
+        target_id: sid,
+        payload_after: { received_handout: true },
+      });
+    } else if (
+      ai.direct_action?.type === 'add_student_note' &&
+      ai.direct_action.payload?.student_id &&
+      ai.direct_action.payload?.note
+    ) {
+      const sid = ai.direct_action.payload.student_id;
+      const curResp = await supabaseRest('adm', `students?id=eq.${encodeURIComponent(sid)}&select=notes`);
+      const curNotes = curResp.ok ? (await curResp.json())?.[0]?.notes || '' : '';
+      const nextNotes = curNotes
+        ? `${curNotes}\n[${new Date().toLocaleDateString('pt-BR')}] ${ai.direct_action.payload.note}`
+        : `[${new Date().toLocaleDateString('pt-BR')}] ${ai.direct_action.payload.note}`;
+
+      await supabaseRest('adm', `students?id=eq.${encodeURIComponent(sid)}`, {
+        method: 'PATCH',
+        body: { notes: nextNotes },
+      });
+      await writeAiAuditLog({
+        user_id: user.id,
+        user_name: userName || user.email || 'Equipe',
+        execution_mode: 'direct',
+        action_type: 'add_student_note',
+        target_table: 'adm.students',
+        target_id: sid,
+        payload_before: { notes: curNotes },
+        payload_after: { notes: nextNotes },
+      });
+    }
+
+    return sendJson(res, 200, {
+      reply: ai.reply,
+      actionCard: ai.action_card
+        ? { ...ai.action_card, status: 'pending' }
+        : null,
+      didMutate: Boolean(ai.direct_action),
+    });
+  }
+
+  // Confirmação humana obrigatória de ações assistidas + auditoria imutável
+  if (pathname === '/api/ai/confirm' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const { actionCard, approved, userName } = body;
+
+    if (!actionCard?.type) {
+      return sendJson(res, 400, { error: 'Card de ação inválido.' });
+    }
+
+    if (!approved) {
+      await writeAiAuditLog({
+        user_id: user.id,
+        user_name: userName || user.email || 'Equipe',
+        execution_mode: 'assisted_rejected',
+        action_type: actionCard.type,
+        target_table: 'adm.action_card',
+        payload_before: actionCard.payload || null,
+      });
+      return sendJson(res, 200, { ok: true, status: 'rejected' });
+    }
+
+    const p = actionCard.payload || {};
+
+    if (actionCard.type === 'pay_installment' && p.installment_id) {
+      const beforeResp = await supabaseRest(
+        'adm',
+        `installments?id=eq.${encodeURIComponent(p.installment_id)}&select=*`
+      );
+      const beforeRow = beforeResp.ok ? (await beforeResp.json())?.[0] : null;
+      if (!beforeRow) {
+        return sendJson(res, 404, { error: 'Parcela não encontrada para baixa.' });
+      }
+
+      const patch = {
+        status: 'paid',
+        paid_at: new Date().toISOString(),
+        paid_amount: Number(p.amount) || Number(beforeRow.net_amount),
+        paid_by_user_id: user.id,
+        paid_via: 'ai_assisted',
+      };
+      await supabaseRest('adm', `installments?id=eq.${encodeURIComponent(p.installment_id)}`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      await writeAiAuditLog({
+        user_id: user.id,
+        user_name: userName || user.email || 'Equipe',
+        execution_mode: 'assisted_confirmed',
+        action_type: 'pay_installment',
+        target_table: 'adm.installments',
+        target_id: p.installment_id,
+        payload_before: { status: beforeRow.status, paid_amount: beforeRow.paid_amount },
+        payload_after: patch,
+      });
+      return sendJson(res, 200, { ok: true, status: 'confirmed', message: 'Baixa financeira registrada com auditoria!' });
+    }
+
+    if (actionCard.type === 'schedule_particular' && p.event_date && p.start_time && p.end_time) {
+      const insertRow = {
+        event_type: 'particular',
+        title: p.title || `Aula Particular — ${p.student_name || 'Aluno'}`,
+        student_id: p.student_id || null,
+        teacher_id: p.teacher_id || null,
+        event_date: p.event_date,
+        start_time: p.start_time,
+        end_time: p.end_time,
+        created_by: user.id,
+        created_via: 'ai_assisted',
+      };
+      const insResp = await supabaseRest('adm', 'calendar_events', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: [insertRow],
+      });
+      const created = insResp.ok ? (await insResp.json())?.[0] : null;
+      await writeAiAuditLog({
+        user_id: user.id,
+        user_name: userName || user.email || 'Equipe',
+        execution_mode: 'assisted_confirmed',
+        action_type: 'schedule_particular',
+        target_table: 'adm.calendar_events',
+        target_id: created?.id || null,
+        payload_after: insertRow,
+      });
+      return sendJson(res, 200, { ok: true, status: 'confirmed', message: 'Aula particular agendada no Calendário!' });
+    }
+
+    return sendJson(res, 200, { ok: true, status: 'confirmed' });
   }
 
   if (pathname === '/api/settings/secrets' && req.method === 'GET') {
@@ -212,7 +582,6 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
-  // Disparo de cobrança no WhatsApp (QR Code + Mensagem + Pix Copia e Cola)
   if (pathname === '/api/billing/send-whatsapp' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const { recipientPhone, message, qrDataUrl, pixCode, invoiceUrl } = body;
@@ -230,7 +599,6 @@ async function handleApi(req, res, pathname) {
 
     const cleanPhone = String(recipientPhone).replace(/\D/g, '');
 
-    // 1. Se houver imagem QR Code (base64 PNG), envia a mídia com a mensagem na legenda
     if (qrDataUrl && typeof qrDataUrl === 'string' && qrDataUrl.includes('base64,')) {
       const base64 = qrDataUrl.split('base64,')[1];
       const mediaResp = await fetch(
@@ -268,7 +636,6 @@ async function handleApi(req, res, pathname) {
       }
     }
 
-    // 2. Envia o código Pix Copia e Cola em mensagem separada para 1 toque de cópia no celular
     if (pixCode && typeof pixCode === 'string' && pixCode.trim()) {
       await fetch(`${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`, {
         method: 'POST',
@@ -280,7 +647,6 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true });
   }
 
-  // Emissão de cobrança SSA via Asaas (PIX ou BOLETO)
   if (pathname === '/api/asaas/charge' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const { studentId, installmentId, billingType, amount, dueDate, description } = body;
@@ -293,13 +659,11 @@ async function handleApi(req, res, pathname) {
       });
     }
 
-    // Ambiente (sandbox vs production)
     const cfgResp = await supabaseRest('adm', 'settings?id=eq.true&select=asaas_environment');
     const env = (cfgResp.ok ? (await cfgResp.json())?.[0]?.asaas_environment : 'sandbox') || 'sandbox';
     const asaasBase =
       env === 'production' ? 'https://api.asaas.com/v3' : 'https://sandbox.asaas.com/api/v3';
 
-    // Busca aluno
     const stuResp = await supabaseRest(
       'adm',
       `students?id=eq.${encodeURIComponent(studentId)}&select=*`
@@ -309,7 +673,6 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 404, { error: 'Aluno não encontrado.' });
     }
 
-    // 1. Garante customer no Asaas
     let customerId = student.asaas_customer_id;
     if (!customerId) {
       const custResp = await fetch(`${asaasBase}/customers`, {
@@ -335,7 +698,6 @@ async function handleApi(req, res, pathname) {
       });
     }
 
-    // 2. Cria cobrança no Asaas
     const payResp = await fetch(`${asaasBase}/payments`, {
       method: 'POST',
       headers: { access_token: asaasKey, 'Content-Type': 'application/json' },
@@ -354,7 +716,6 @@ async function handleApi(req, res, pathname) {
       });
     }
 
-    // 3. Se PIX, obtém QR Code e payload Copia e Cola
     let pixPayload = null;
     let qrDataUrl = null;
     if (billingType === 'PIX') {
@@ -370,7 +731,6 @@ async function handleApi(req, res, pathname) {
       }
     }
 
-    // 4. Atualiza card em adm.installments
     if (installmentId) {
       await supabaseRest('adm', `installments?id=eq.${encodeURIComponent(installmentId)}`, {
         method: 'PATCH',
