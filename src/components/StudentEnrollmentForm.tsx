@@ -1,0 +1,1249 @@
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Camera,
+  Check,
+  CheckCircle2,
+  Edit3,
+  Loader2,
+  Plus,
+  Receipt,
+  Save,
+  User,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { admDb, supabase } from '../services/supabaseClient';
+import type {
+  ClassFormat,
+  ClassItem,
+  ComboRule,
+  Course,
+  CourseTeacher,
+  CrmPendingLead,
+  Enrollment,
+  EvaluationCode,
+  Installment,
+  Modality,
+  PedagogicalEvaluation,
+  School,
+  Student,
+  Subject,
+} from '../types/database.types';
+import {
+  calculateSelectionPricing,
+  modalityToBillingScope,
+  syncStudentInstallments,
+  type SelectedCourseInput,
+} from '../utils/financialEngine';
+import {
+  formatCpfMask,
+  formatCurrencyBr,
+  formatPhoneMask,
+  MONTHS_SHORT,
+  normalizePhoneToDb,
+} from '../utils/format';
+
+interface StudentEnrollmentFormProps {
+  studentId: string | 'new';
+  prefillLead?: CrmPendingLead | null;
+  onBack: () => void;
+  onSaved: (studentId: string) => void;
+  onEmitBilling: (studentId: string) => void;
+}
+
+const EVAL_CODES: EvaluationCode[] = ['AV1', 'AV2', 'AV3'];
+const SSA_MODALITIES: Modality[] = ['SSA_1', 'SSA_2', 'SSA_3'];
+
+export function StudentEnrollmentForm({
+  studentId,
+  prefillLead,
+  onBack,
+  onSaved,
+  onEmitBilling,
+}: StudentEnrollmentFormProps) {
+  const { user } = useAuth();
+  const currentYear = new Date().getFullYear();
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [academicYear, setAcademicYear] = useState<number>(currentYear);
+  const [isEditing, setIsEditing] = useState<boolean>(studentId === 'new');
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Catálogos
+  const [schools, setSchools] = useState<School[]>([]);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [courseTeachers, setCourseTeachers] = useState<CourseTeacher[]>([]);
+  const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [comboRules, setComboRules] = useState<ComboRule[]>([]);
+
+  // Dados do aluno
+  const [savedStudent, setSavedStudent] = useState<Student | null>(null);
+  const [fullName, setFullName] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const [birthDate, setBirthDate] = useState('');
+  const [schoolId, setSchoolId] = useState('');
+  const [newSchoolName, setNewSchoolName] = useState('');
+  const [creatingSchool, setCreatingSchool] = useState(false);
+
+  const [guardianName, setGuardianName] = useState('');
+  const [guardianWhatsapp, setGuardianWhatsapp] = useState('');
+  const [guardianCpf, setGuardianCpf] = useState('');
+  const [guardianEmail, setGuardianEmail] = useState('');
+
+  const [format, setFormat] = useState<ClassFormat>('presencial');
+  const [dueDay, setDueDay] = useState<number>(10);
+  const [enrolledAt, setEnrolledAt] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [notes, setNotes] = useState('');
+  const [active, setActive] = useState(true);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  // Barra pedagógica / operacional
+  const [receivedHandout, setReceivedHandout] = useState(false);
+  const [pedagogicalLevel, setPedagogicalLevel] = useState<number | ''>('');
+  const [evaluations, setEvaluations] = useState<Record<EvaluationCode, boolean>>({
+    AV1: false,
+    AV2: false,
+    AV3: false,
+  });
+  const [attendanceSummary, setAttendanceSummary] = useState({ present: 0, absent: 0 });
+
+  // Seleção de cursos/turmas (híbrido: ENEM + SSA + Particular)
+  const [selectedSsaSeries, setSelectedSsaSeries] = useState<Modality>('SSA_1');
+  const [selections, setSelections] = useState<SelectedCourseInput[]>([]);
+
+  // Financeiro (cards MAT + JAN..DEZ)
+  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [installments, setInstallments] = useState<Installment[]>([]);
+  const [togglingCardId, setTogglingCardId] = useState<string | null>(null);
+
+  // Carrega catálogos uma única vez
+  useEffect(() => {
+    let mounted = true;
+    async function loadCatalogs() {
+      const [schRes, subRes, crsRes, ctRes, clsRes, cmbRes] = await Promise.all([
+        admDb().from('schools').select('*').order('name'),
+        admDb().from('subjects').select('*').eq('active', true).order('position'),
+        admDb().from('courses').select('*').eq('active', true),
+        admDb().from('course_teachers').select('course_id, teacher_id'),
+        admDb().from('classes').select('*').eq('active', true).order('code'),
+        admDb().from('combo_rules').select('*'),
+      ]);
+      if (!mounted) return;
+      setSchools((schRes.data ?? []) as School[]);
+      setSubjects((subRes.data ?? []) as Subject[]);
+      setCourses((crsRes.data ?? []) as Course[]);
+      setCourseTeachers((ctRes.data ?? []) as CourseTeacher[]);
+      setClasses((clsRes.data ?? []) as ClassItem[]);
+      setComboRules((cmbRes.data ?? []) as ComboRule[]);
+    }
+    loadCatalogs();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Carrega dados do aluno (ou pré-preenche lead do CRM)
+  async function loadStudentData(targetId: string, year: number) {
+    setLoading(true);
+    const [stuRes, enrRes, evalRes, instRes, attRes] = await Promise.all([
+      admDb().from('students').select('*').eq('id', targetId).single(),
+      admDb()
+        .from('enrollments')
+        .select('*')
+        .eq('student_id', targetId)
+        .eq('academic_year', year)
+        .eq('status', 'active'),
+      admDb()
+        .from('pedagogical_evaluations')
+        .select('*')
+        .eq('student_id', targetId)
+        .eq('academic_year', year),
+      admDb()
+        .from('installments')
+        .select('*')
+        .eq('student_id', targetId)
+        .eq('academic_year', year)
+        .neq('status', 'cancelled')
+        .order('reference_month'),
+      admDb().from('attendance_records').select('present').eq('student_id', targetId),
+    ]);
+
+    if (stuRes.data) {
+      const s = stuRes.data as Student;
+      setSavedStudent(s);
+      setFullName(s.full_name);
+      setWhatsapp(formatPhoneMask(s.whatsapp || ''));
+      setBirthDate(s.birth_date || '');
+      setSchoolId(s.school_id || '');
+      setGuardianName(s.guardian_name || '');
+      setGuardianWhatsapp(formatPhoneMask(s.guardian_whatsapp || ''));
+      setGuardianCpf(formatCpfMask(s.guardian_cpf || ''));
+      setGuardianEmail(s.guardian_email || '');
+      setFormat(s.format);
+      setDueDay(s.due_day);
+      setEnrolledAt(s.enrolled_at);
+      setNotes(s.notes || '');
+      setActive(s.active);
+      setAvatarUrl(s.avatar_url || null);
+      setReceivedHandout(s.received_handout);
+      setPedagogicalLevel(s.pedagogical_level ?? '');
+    }
+
+    const enrList = (enrRes.data ?? []) as Enrollment[];
+    setEnrollments(enrList);
+
+    // Detecta série SSA já matriculada
+    const ssaEnr = enrList.find((e) => SSA_MODALITIES.includes(e.modality));
+    if (ssaEnr) setSelectedSsaSeries(ssaEnr.modality);
+
+    setSelections(
+      enrList.map((e) => ({
+        courseId: e.course_id,
+        classId: e.class_id,
+        teacherId: e.teacher_id,
+        modality: e.modality,
+        discountPct: Number(e.discount_pct) || 0,
+      }))
+    );
+
+    const evalMap: Record<EvaluationCode, boolean> = { AV1: false, AV2: false, AV3: false };
+    for (const ev of (evalRes.data ?? []) as PedagogicalEvaluation[]) {
+      evalMap[ev.code] = ev.completed;
+    }
+    setEvaluations(evalMap);
+
+    setInstallments((instRes.data ?? []) as Installment[]);
+
+    const attList = attRes.data ?? [];
+    setAttendanceSummary({
+      present: attList.filter((a) => a.present).length,
+      absent: attList.filter((a) => !a.present).length,
+    });
+
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    if (studentId === 'new') {
+      setSavedStudent(null);
+      setIsEditing(true);
+      setFullName(prefillLead?.name || '');
+      setWhatsapp(formatPhoneMask(prefillLead?.phone || ''));
+      setAvatarUrl(prefillLead?.avatar_url || null);
+      setSelections([]);
+      setEnrollments([]);
+      setInstallments([]);
+      setEvaluations({ AV1: false, AV2: false, AV3: false });
+      setAttendanceSummary({ present: 0, absent: 0 });
+      setLoading(false);
+      return;
+    }
+    setIsEditing(false);
+    loadStudentData(studentId, academicYear);
+  }, [studentId, academicYear, prefillLead]);
+
+  // Preview de avatar (URL externa do WhatsApp ou bucket privado adm-media)
+  useEffect(() => {
+    let activeFlag = true;
+    async function resolveAvatar() {
+      if (!avatarUrl) {
+        setAvatarPreview(null);
+        return;
+      }
+      if (avatarUrl.startsWith('http')) {
+        setAvatarPreview(avatarUrl);
+        return;
+      }
+      const { data } = await supabase.storage.from('adm-media').createSignedUrl(avatarUrl, 3600);
+      if (activeFlag && data?.signedUrl) setAvatarPreview(data.signedUrl);
+    }
+    resolveAvatar();
+    return () => {
+      activeFlag = false;
+    };
+  }, [avatarUrl]);
+
+  const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+  const courseMap = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
+  const classMap = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
+
+  // Precificação ao vivo (combos separados por modalidade + descontos individuais)
+  const pricedLines = useMemo(
+    () => calculateSelectionPricing(selections, courses, comboRules),
+    [selections, courses, comboRules]
+  );
+
+  // Opções clicáveis por linha de modalidade
+  function getOptionsForModality(modality: Modality) {
+    const modCourses = courses.filter((c) => c.modality === modality);
+    const buttons: Array<{
+      key: string;
+      label: string;
+      courseId: string;
+      classId: string | null;
+      teacherId: string | null;
+      modality: Modality;
+    }> = [];
+
+    for (const c of modCourses) {
+      const sub = subjectMap.get(c.subject_id);
+      if (!sub) continue;
+      const defaultTeacher =
+        c.payout_recipient_teacher_id ||
+        courseTeachers.find((ct) => ct.course_id === c.id)?.teacher_id ||
+        null;
+
+      const courseClasses = classes.filter((cl) => cl.course_id === c.id);
+      if (modality !== 'PARTICULAR' && courseClasses.length > 0) {
+        for (const cl of courseClasses) {
+          buttons.push({
+            key: `${c.id}:${cl.id}`,
+            label: cl.code,
+            courseId: c.id,
+            classId: cl.id,
+            teacherId: cl.teacher_id || defaultTeacher,
+            modality,
+          });
+        }
+      } else {
+        buttons.push({
+          key: `${c.id}:none`,
+          label: sub.code,
+          courseId: c.id,
+          classId: null,
+          teacherId: defaultTeacher,
+          modality,
+        });
+      }
+    }
+    return buttons;
+  }
+
+  function toggleSelection(opt: {
+    courseId: string;
+    classId: string | null;
+    teacherId: string | null;
+    modality: Modality;
+  }) {
+    if (!isEditing) return;
+    setSelections((prev) => {
+      const exactIdx = prev.findIndex(
+        (s) => s.courseId === opt.courseId && s.classId === opt.classId
+      );
+      if (exactIdx >= 0) {
+        return prev.filter((_, i) => i !== exactIdx);
+      }
+      // Se já havia outra turma do mesmo curso (ex: QUI1 -> QUI2), substitui
+      const withoutSameCourse = prev.filter((s) => s.courseId !== opt.courseId);
+      return [
+        ...withoutSameCourse,
+        {
+          courseId: opt.courseId,
+          classId: opt.classId,
+          teacherId: opt.teacherId,
+          modality: opt.modality,
+          discountPct: 0,
+        },
+      ];
+    });
+  }
+
+  function updateDiscount(courseId: string, pct: number) {
+    if (!isEditing) return;
+    setSelections((prev) =>
+      prev.map((s) => (s.courseId === courseId ? { ...s, discountPct: pct } : s))
+    );
+  }
+
+  async function handleCreateSchool() {
+    const trimmed = newSchoolName.trim();
+    if (!trimmed) return;
+    setCreatingSchool(true);
+    try {
+      const { data, error } = await admDb()
+        .from('schools')
+        .insert({ name: trimmed })
+        .select('*')
+        .single();
+      if (error) throw error;
+      setSchools((prev) => [...prev, data as School].sort((a, b) => a.name.localeCompare(b.name)));
+      setSchoolId(data.id);
+      setNewSchoolName('');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao criar escola.',
+      });
+    } finally {
+      setCreatingSchool(false);
+    }
+  }
+
+  async function handlePhotoUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingPhoto(true);
+    try {
+      const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+      const storagePath = `students/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+      const { error } = await supabase.storage.from('adm-media').upload(storagePath, file);
+      if (error) throw error;
+      setAvatarUrl(storagePath);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao enviar foto.',
+      });
+    } finally {
+      setUploadingPhoto(false);
+    }
+  }
+
+  async function handleSave(e: FormEvent) {
+    e.preventDefault();
+    if (!fullName.trim()) return;
+    setSaving(true);
+    setFeedback(null);
+
+    try {
+      const studentPayload = {
+        lead_id: savedStudent?.lead_id ?? prefillLead?.id ?? null,
+        full_name: fullName.trim(),
+        whatsapp: whatsapp ? normalizePhoneToDb(whatsapp) : null,
+        birth_date: birthDate || null,
+        school_id: schoolId || null,
+        guardian_name: guardianName.trim() || null,
+        guardian_whatsapp: guardianWhatsapp ? normalizePhoneToDb(guardianWhatsapp) : null,
+        guardian_cpf: guardianCpf.replace(/\D/g, '') || null,
+        guardian_email: guardianEmail.trim() || null,
+        format,
+        due_day: Math.min(28, Math.max(1, Number(dueDay) || 10)),
+        enrolled_at: enrolledAt,
+        notes: notes.trim() || null,
+        avatar_url: avatarUrl,
+        received_handout: receivedHandout,
+        pedagogical_level: pedagogicalLevel === '' ? null : Number(pedagogicalLevel),
+        active,
+      };
+
+      let targetStudentId = savedStudent?.id;
+      if (!targetStudentId) {
+        const { data: created, error } = await admDb()
+          .from('students')
+          .insert(studentPayload)
+          .select('*')
+          .single();
+        if (error) throw error;
+        targetStudentId = created.id;
+        setSavedStudent(created as Student);
+      } else {
+        const { error } = await admDb()
+          .from('students')
+          .update(studentPayload)
+          .eq('id', targetStudentId);
+        if (error) throw error;
+      }
+
+      // 2. Sincronizar matrículas (adm.enrollments) do ano letivo
+      const selectedCourseIds = new Set(pricedLines.map((l) => l.courseId));
+
+      // Marca como cancelled as matrículas desmarcadas
+      const removedIds = enrollments
+        .filter((e) => !selectedCourseIds.has(e.course_id))
+        .map((e) => e.id);
+      if (removedIds.length > 0) {
+        await admDb()
+          .from('enrollments')
+          .update({ status: 'cancelled', ended_at: new Date().toISOString().slice(0, 10) })
+          .in('id', removedIds);
+      }
+
+      // Upsert das matrículas ativas selecionadas
+      if (pricedLines.length > 0) {
+        const enrUpsertRows = pricedLines.map((line) => ({
+          student_id: targetStudentId!,
+          academic_year: academicYear,
+          course_id: line.courseId,
+          class_id: line.classId,
+          teacher_id: line.teacherId,
+          modality: line.modality,
+          base_monthly_fee: line.baseMonthlyFee,
+          combo_monthly_fee: line.comboMonthlyFee,
+          discount_pct: line.discountPct,
+          discount_amount: line.discountAmount,
+          net_monthly_fee: line.netMonthlyFee,
+          enrollment_fee: line.enrollmentFee,
+          enrolled_at: enrolledAt,
+          ended_at: null,
+          status: 'active' as const,
+        }));
+
+        const { error: enrErr } = await admDb()
+          .from('enrollments')
+          .upsert(enrUpsertRows, { onConflict: 'student_id,academic_year,course_id' });
+        if (enrErr) throw enrErr;
+      }
+
+      // 3. Salvar Avaliações Pedagógicas (AV1, AV2, AV3) via UPSERT atômico
+      const evalRows = EVAL_CODES.map((code) => ({
+        student_id: targetStudentId!,
+        academic_year: academicYear,
+        code,
+        completed: evaluations[code],
+        completed_at: evaluations[code] ? new Date().toISOString() : null,
+      }));
+      await admDb()
+        .from('pedagogical_evaluations')
+        .upsert(evalRows, { onConflict: 'student_id,academic_year,code' });
+
+      // 4. Recarregar matrículas ativas e sincronizar cards financeiros (MAT + JAN..DEZ)
+      const { data: freshEnrs } = await admDb()
+        .from('enrollments')
+        .select('*')
+        .eq('student_id', targetStudentId!)
+        .eq('academic_year', academicYear)
+        .eq('status', 'active');
+
+      await syncStudentInstallments({
+        studentId: targetStudentId!,
+        academicYear,
+        enrolledAt,
+        dueDay,
+        activeEnrollments: (freshEnrs ?? []) as Enrollment[],
+        courses,
+      });
+
+      await loadStudentData(targetStudentId!, academicYear);
+      setIsEditing(false); // Após salvo, entra em modo leitura!
+      setFeedback({ type: 'ok', text: 'Matrícula e cards financeiros salvos com sucesso!' });
+      onSaved(targetStudentId!);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao salvar matrícula.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // Atualizações rápidas na barra inferior (funcionam mesmo em modo leitura!)
+  async function handleQuickToggleHandout() {
+    const next = !receivedHandout;
+    setReceivedHandout(next);
+    if (savedStudent) {
+      await admDb().from('students').update({ received_handout: next }).eq('id', savedStudent.id);
+    }
+  }
+
+  async function handleQuickLevelChange(val: string) {
+    const num = val === '' ? null : Number(val);
+    setPedagogicalLevel(num ?? '');
+    if (savedStudent) {
+      await admDb().from('students').update({ pedagogical_level: num }).eq('id', savedStudent.id);
+    }
+  }
+
+  async function handleToggleCardPaid(inst: Installment) {
+    if (inst.status === 'not_applicable') return;
+    setTogglingCardId(inst.id);
+    try {
+      const nextPaid = inst.status !== 'paid';
+      const { data, error } = await admDb()
+        .from('installments')
+        .update({
+          status: nextPaid ? 'paid' : 'pending',
+          paid_at: nextPaid ? new Date().toISOString() : null,
+          paid_amount: nextPaid ? inst.net_amount : null,
+          paid_by_user_id: nextPaid ? user?.id ?? null : null,
+          paid_via: nextPaid ? 'manual' : null,
+        })
+        .eq('id', inst.id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      setInstallments((prev) => prev.map((r) => (r.id === inst.id ? (data as Installment) : r)));
+    } finally {
+      setTogglingCardId(null);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-16 text-sm text-[#5a6577] gap-2">
+        <Loader2 className="h-5 w-5 animate-spin text-[#012d63]" />
+        Carregando ficha do aluno...
+      </div>
+    );
+  }
+
+  // Agrupamento dos blocos financeiros: 1 bloco SSA + 1 bloco por matéria ENEM/Particular
+  const ssaCards = installments.filter((i) => i.billing_scope === 'SSA');
+  const partnerBlocks = enrollments
+    .filter((e) => modalityToBillingScope(e.modality) !== 'SSA')
+    .map((enr) => {
+      const course = courseMap.get(enr.course_id);
+      const sub = course ? subjectMap.get(course.subject_id) : null;
+      const cls = enr.class_id ? classMap.get(enr.class_id) : null;
+      const label = `${enr.modality === 'PARTICULAR' ? 'PART' : 'ENEM'} — ${cls?.code || sub?.code || 'MAT'}`;
+      const cards = installments.filter((i) => i.enrollment_id === enr.id);
+      return { id: enr.id, label, cards };
+    });
+
+  const evalCount = EVAL_CODES.filter((c) => evaluations[c]).length;
+  const inputClass =
+    'w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] disabled:bg-[#f6f7f9]/70 disabled:text-[#0f1f38] px-3 py-2 text-xs sm:text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none transition-colors';
+
+  return (
+    <div className="space-y-4">
+      {/* Topo: Voltar + Matrícula ID + Ano Letivo + Ativo */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e5e9f0]">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#5a6577] hover:text-[#012d63] cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Voltar
+          </button>
+          {savedStudent && (
+            <span className="rounded-lg bg-[#012d63]/8 px-2.5 py-0.5 text-[11px] font-bold text-[#012d63]">
+              Matrícula #{savedStudent.registration_number}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3">
+          <select
+            value={academicYear}
+            onChange={(e) => setAcademicYear(Number(e.target.value))}
+            className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-2.5 py-1 text-xs font-bold text-[#012d63]"
+          >
+            {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
+              <option key={y} value={y}>
+                Ano {y}
+              </option>
+            ))}
+          </select>
+
+          <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0f1f38] cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!isEditing}
+              checked={active}
+              onChange={(e) => setActive(e.target.checked)}
+              className="h-4 w-4 accent-[#eb5b29] rounded"
+            />
+            ATIVO
+          </label>
+        </div>
+      </div>
+
+      <form onSubmit={handleSave} className="space-y-4">
+        {/* Foto + Dados Pessoais */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+          <div className="sm:col-span-3 flex flex-col items-center gap-1.5">
+            <div className="relative h-20 w-20 rounded-2xl bg-[#012d63]/8 border border-[#e5e9f0] overflow-hidden flex items-center justify-center">
+              {avatarPreview ? (
+                <img src={avatarPreview} alt={fullName} className="h-full w-full object-cover" />
+              ) : (
+                <User className="h-8 w-8 text-[#012d63]/50" />
+              )}
+              {uploadingPhoto && (
+                <div className="absolute inset-0 bg-white/80 flex items-center justify-center">
+                  <Loader2 className="h-5 w-5 animate-spin text-[#012d63]" />
+                </div>
+              )}
+            </div>
+            {isEditing && (
+              <label className="inline-flex items-center gap-1 rounded-lg border border-[#e5e9f0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#012d63] hover:bg-[#f6f7f9] cursor-pointer">
+                <Camera className="h-3 w-3" />
+                Foto
+                <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
+              </label>
+            )}
+          </div>
+
+          <div className="sm:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="sm:col-span-2">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+                Nome do aluno *
+              </label>
+              <input
+                type="text"
+                required
+                disabled={!isEditing}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+                WhatsApp do aluno
+              </label>
+              <input
+                type="tel"
+                disabled={!isEditing}
+                value={whatsapp}
+                onChange={(e) => setWhatsapp(formatPhoneMask(e.target.value))}
+                placeholder="(81) 99999-9999"
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+                Nascimento
+              </label>
+              <input
+                type="date"
+                disabled={!isEditing}
+                value={birthDate}
+                onChange={(e) => setBirthDate(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Escola de origem (com criação rápida) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              Escola de origem
+            </label>
+            <select
+              disabled={!isEditing}
+              value={schoolId}
+              onChange={(e) => setSchoolId(e.target.value)}
+              className={inputClass}
+            >
+              <option value="">Selecione a escola</option>
+              {schools.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          {isEditing && (
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+                Ou cadastrar nova escola
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={newSchoolName}
+                  onChange={(e) => setNewSchoolName(e.target.value)}
+                  placeholder="Nome da escola..."
+                  className={inputClass}
+                />
+                <button
+                  type="button"
+                  disabled={creatingSchool || !newSchoolName.trim()}
+                  onClick={handleCreateSchool}
+                  className="shrink-0 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white px-3 text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Responsável Financeiro */}
+        <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/40 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              Responsável financeiro
+            </label>
+            <input
+              type="text"
+              disabled={!isEditing}
+              value={guardianName}
+              onChange={(e) => setGuardianName(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              WhatsApp resp. fin.
+            </label>
+            <input
+              type="tel"
+              disabled={!isEditing}
+              value={guardianWhatsapp}
+              onChange={(e) => setGuardianWhatsapp(formatPhoneMask(e.target.value))}
+              placeholder="(81) 99999-9999"
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              CPF resp. fin.
+            </label>
+            <input
+              type="text"
+              disabled={!isEditing}
+              value={guardianCpf}
+              onChange={(e) => setGuardianCpf(formatCpfMask(e.target.value))}
+              placeholder="000.000.000-00"
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              E-mail resp. fin.
+            </label>
+            <input
+              type="email"
+              disabled={!isEditing}
+              value={guardianEmail}
+              onChange={(e) => setGuardianEmail(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+        </div>
+
+        {/* Seleção de Turmas Híbrida (ENEM / SSA 1-2-3 / Particular) */}
+        <div className="rounded-2xl border border-[#e5e9f0] bg-white p-3.5 space-y-3">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
+            Seleção de Cursos e Turmas (Suporta Híbrido)
+          </p>
+
+          {/* Linha ENEM */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="w-20 text-[11px] font-bold text-[#012d63] shrink-0">ENEM</span>
+            {getOptionsForModality('ENEM').map((opt) => {
+              const selected = selections.some(
+                (s) => s.courseId === opt.courseId && s.classId === opt.classId
+              );
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  disabled={!isEditing}
+                  onClick={() => toggleSelection(opt)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-all ${
+                    selected
+                      ? 'bg-[#012d63] text-white border-[#012d63] shadow-2xs'
+                      : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0] hover:border-[#012d63]/40'
+                  } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Linha SSA (com seletor SSA 1 / SSA 2 / SSA 3) */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="w-20 shrink-0">
+                <select
+                  disabled={!isEditing}
+                  value={selectedSsaSeries}
+                  onChange={(e) => setSelectedSsaSeries(e.target.value as Modality)}
+                  className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-1.5 py-1 text-[11px] font-bold text-[#eb5b29]"
+                >
+                  <option value="SSA_1">SSA 1</option>
+                  <option value="SSA_2">SSA 2</option>
+                  <option value="SSA_3">SSA 3</option>
+                </select>
+              </div>
+              {getOptionsForModality(selectedSsaSeries).map((opt) => {
+                const selected = selections.some(
+                  (s) => s.courseId === opt.courseId && s.classId === opt.classId
+                );
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    disabled={!isEditing}
+                    onClick={() => toggleSelection(opt)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-all ${
+                      selected
+                        ? 'bg-[#eb5b29] text-white border-[#eb5b29] shadow-2xs'
+                        : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0] hover:border-[#eb5b29]/40'
+                    } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Linha Particular */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="w-20 text-[11px] font-bold text-[#5a6577] shrink-0">Particular</span>
+            {getOptionsForModality('PARTICULAR').map((opt) => {
+              const selected = selections.some((s) => s.courseId === opt.courseId);
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  disabled={!isEditing}
+                  onClick={() => toggleSelection(opt)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-all ${
+                    selected
+                      ? 'bg-[#0f1f38] text-white border-[#0f1f38] shadow-2xs'
+                      : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0] hover:border-[#0f1f38]/40'
+                  } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Lista de valores com regra de combos + Bolsa/Desconto individual por matéria */}
+          {pricedLines.length > 0 && (
+            <div className="pt-2.5 border-t border-[#e5e9f0] space-y-2">
+              {pricedLines.map((line) => {
+                const sub = subjectMap.get(line.subjectId);
+                const cls = line.classId ? classMap.get(line.classId) : null;
+                const modLabel = line.modality.replace('_', ' ');
+                return (
+                  <div
+                    key={line.courseId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#f6f7f9] px-3 py-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-[#012d63]">
+                        {cls?.code || sub?.code} ({modLabel})
+                      </span>
+                      <span className="text-[#5a6577]">
+                        {formatCurrencyBr(line.comboMonthlyFee)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex items-center gap-1 text-[#5a6577]">
+                        Bolsa:
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="1"
+                          disabled={!isEditing}
+                          value={line.discountPct}
+                          onChange={(e) => updateDiscount(line.courseId, Number(e.target.value))}
+                          className="w-14 rounded-lg border border-[#e5e9f0] bg-white px-2 py-0.5 text-center font-bold text-[#0f1f38]"
+                        />
+                        %
+                      </label>
+                      <span className="font-bold text-[#012d63]">
+                        → {formatCurrencyBr(line.netMonthlyFee)}
+                      </span>
+                      {line.exceedsMaxDiscount && (
+                        <span
+                          title={`Acima da margem máxima cadastrada (${line.maxDiscountPct}%)`}
+                          className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-bold"
+                        >
+                          <AlertTriangle className="h-3 w-3" />
+                          Máx {line.maxDiscountPct}%
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Formato, Vencimento, Data da Matrícula, Observações & AV1/AV2/AV3 */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              Formato
+            </label>
+            <select
+              disabled={!isEditing}
+              value={format}
+              onChange={(e) => setFormat(e.target.value as ClassFormat)}
+              className={inputClass}
+            >
+              <option value="presencial">Presencial</option>
+              <option value="online">Online</option>
+              <option value="hibrido">Híbrido</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              Dia Vencimento
+            </label>
+            <input
+              type="number"
+              min="1"
+              max="28"
+              disabled={!isEditing}
+              value={dueDay}
+              onChange={(e) => setDueDay(Number(e.target.value))}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              Data da Matrícula
+            </label>
+            <input
+              type="date"
+              disabled={!isEditing}
+              value={enrolledAt}
+              onChange={(e) => setEnrolledAt(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+            Observações
+          </label>
+          <textarea
+            rows={2}
+            disabled={!isEditing}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className={inputClass}
+          />
+        </div>
+
+        {/* Avaliação Pedagógica (AV1, AV2, AV3) */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold text-[#012d63]">Avaliação pedagógica:</span>
+          {EVAL_CODES.map((code) => {
+            const checked = evaluations[code];
+            return (
+              <button
+                key={code}
+                type="button"
+                disabled={!isEditing}
+                onClick={() => setEvaluations((prev) => ({ ...prev, [code]: !prev[code] }))}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold border transition-all ${
+                  checked
+                    ? 'bg-emerald-500 text-white border-emerald-600'
+                    : 'bg-white text-[#5a6577] border-[#e5e9f0]'
+                } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+              >
+                {checked && <Check className="h-3 w-3" />}
+                {code}
+              </button>
+            );
+          })}
+        </div>
+
+        {feedback && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
+              feedback.type === 'ok'
+                ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                : 'bg-red-50 border border-red-200 text-red-700'
+            }`}
+          >
+            {feedback.type === 'ok' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+            <span>{feedback.text}</span>
+          </div>
+        )}
+
+        {/* Botões EDITAR + SALVAR ALTERAÇÕES */}
+        <div className="flex items-center justify-end gap-2.5">
+          {savedStudent && !isEditing && (
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#012d63] text-[#012d63] hover:bg-[#012d63] hover:text-white px-4 py-2.5 text-xs font-bold uppercase transition-colors cursor-pointer"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              Editar
+            </button>
+          )}
+          {isEditing && (
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-6 py-2.5 text-xs font-bold uppercase shadow-md disabled:opacity-60 transition-all cursor-pointer"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Salvar Alterações
+            </button>
+          )}
+        </div>
+      </form>
+
+      {/* Barra Inferior Compacta (Presença, Ausências, Nível Pedagógico, Apostila, Avaliações) */}
+      {savedStudent && (
+        <div className="pt-3 border-t border-[#e5e9f0] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+            <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
+              Presença <strong className="text-emerald-600 ml-1">{attendanceSummary.present}</strong>
+            </span>
+            <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
+              Ausências <strong className="text-red-600 ml-1">{attendanceSummary.absent}</strong>
+            </span>
+            <label className="inline-flex items-center gap-1 rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
+              Nível Pedagógico
+              <select
+                value={pedagogicalLevel}
+                onChange={(e) => handleQuickLevelChange(e.target.value)}
+                className="bg-transparent font-bold text-[#012d63] focus:outline-none cursor-pointer"
+              >
+                <option value="">—</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={handleQuickToggleHandout}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors cursor-pointer ${
+                receivedHandout
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                  : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577]'
+              }`}
+            >
+              Recebeu apostila
+              <span
+                className={`h-3 w-3 rounded-full border ${
+                  receivedHandout ? 'bg-emerald-500 border-emerald-600' : 'bg-white border-slate-300'
+                }`}
+              />
+            </button>
+            <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
+              Avaliações <strong className="text-[#012d63] ml-1">{evalCount}</strong>
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Acompanhamento Financeiro — 1 linha de 13 colunas (MAT + JAN..DEZ) */}
+      {savedStudent && (ssaCards.length > 0 || partnerBlocks.length > 0) && (
+        <section className="pt-3 border-t border-[#e5e9f0] space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
+              Acompanhamento Financeiro ({academicYear})
+            </h3>
+            <span className="text-[10px] text-[#8a94a6]">
+              Clique no card para marcar/desmarcar pago
+            </span>
+          </div>
+
+          {/* Bloco Único SSA */}
+          {ssaCards.length > 0 && (
+            <InstallmentRow
+              label="SSA"
+              cards={ssaCards}
+              togglingCardId={togglingCardId}
+              onToggle={handleToggleCardPaid}
+            />
+          )}
+
+          {/* Blocos Independentes ENEM / Particular */}
+          {partnerBlocks.map((block) => (
+            <InstallmentRow
+              key={block.id}
+              label={block.label}
+              cards={block.cards}
+              togglingCardId={togglingCardId}
+              onToggle={handleToggleCardPaid}
+            />
+          ))}
+
+          {/* Botão único EMITIR COBRANÇA no rodapé */}
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              onClick={() => onEmitBilling(savedStudent.id)}
+              className="inline-flex items-center gap-2 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-7 py-2.5 text-xs font-bold uppercase tracking-wide shadow-md shadow-[#eb5b29]/25 transition-all cursor-pointer"
+            >
+              <Receipt className="h-4 w-4" />
+              Emitir Cobrança
+            </button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function InstallmentRow({
+  label,
+  cards,
+  togglingCardId,
+  onToggle,
+}: {
+  label: string;
+  cards: Installment[];
+  togglingCardId: string | null;
+  onToggle: (inst: Installment) => void;
+}) {
+  const byMonth = new Map(cards.map((c) => [c.reference_month, c]));
+  const slots = [
+    { month: 0, short: 'MAT' },
+    ...MONTHS_SHORT.map((m, idx) => ({ month: idx + 1, short: m })),
+  ];
+
+  return (
+    <div className="space-y-1">
+      <p className="text-[10px] font-bold uppercase tracking-wider text-[#5a6577]">{label}</p>
+      <div className="grid grid-cols-5 sm:grid-cols-13 gap-1">
+        {slots.map((slot) => {
+          const card = byMonth.get(slot.month);
+          if (!card) {
+            return (
+              <div
+                key={slot.short}
+                className="rounded-lg bg-[#f6f7f9] border border-[#e5e9f0] py-1 px-0.5 text-center opacity-40"
+              >
+                <div className="text-[9px] font-bold text-[#8a94a6]">{slot.short}</div>
+                <div className="text-[9px] text-[#8a94a6]">—</div>
+              </div>
+            );
+          }
+
+          const isNA = card.status === 'not_applicable';
+          const isPaid = card.status === 'paid';
+          const busy = togglingCardId === card.id;
+
+          return (
+            <button
+              key={slot.short}
+              type="button"
+              disabled={isNA || busy}
+              onClick={() => onToggle(card)}
+              title={
+                isNA
+                  ? 'Anterior à data de matrícula'
+                  : `${slot.short}: ${formatCurrencyBr(Number(card.net_amount))} (${isPaid ? 'Pago' : 'Pendente'})`
+              }
+              className={`rounded-lg py-1 px-0.5 text-center border transition-all ${
+                isNA
+                  ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                  : isPaid
+                    ? 'bg-emerald-500 border-emerald-600 text-white shadow-2xs cursor-pointer'
+                    : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577] hover:border-[#012d63]/50 cursor-pointer'
+              }`}
+            >
+              <div className="text-[9px] font-bold leading-tight">{slot.short}</div>
+              <div className="text-[9px] font-bold leading-tight mt-0.5">
+                {busy ? '...' : isNA ? 'N/A' : Math.round(Number(card.net_amount))}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,250 @@
+export type Modality = 'ENEM' | 'SSA_1' | 'SSA_2' | 'SSA_3' | 'PARTICULAR';
+export type ModalityGroup = 'SSA' | 'ENEM';
+export type BillingScope = 'SSA' | 'ENEM' | 'PARTICULAR';
+export type ReceiverType = 'hp' | 'teacher';
+export type ClassFormat = 'presencial' | 'online' | 'hibrido';
+export type PixKeyType = 'cpf' | 'cnpj' | 'email' | 'phone' | 'random';
+export type RentPaymentStatus = 'not_applicable' | 'pending' | 'paid' | 'overdue' | 'waived';
+export type InstallmentStatus =
+  | 'not_applicable'
+  | 'pending'
+  | 'paid'
+  | 'overdue'
+  | 'waived'
+  | 'cancelled';
+export type EvaluationCode = 'AV1' | 'AV2' | 'AV3';
+
+export interface UserProfile {
+  id: string;
+  full_name: string;
+  phone: string;
+  email: string | null;
+  avatar_url: string | null;
+  role: string;
+  created_at: string;
+}
+
+export interface School {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface Subject {
+  id: string;
+  code: string;
+  name: string;
+  color: string;
+  position: number;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Teacher {
+  id: string;
+  full_name: string;
+  whatsapp: string | null;
+  email: string | null;
+  cpf: string | null;
+  bank_name: string | null;
+  bank_agency: string | null;
+  bank_account: string | null;
+  pix_key: string | null;
+  pix_key_type: PixKeyType | null;
+  pix_receiver_name: string | null;
+  pix_city: string | null;
+  is_partner_owner: boolean;
+  monthly_rent: number;
+  rent_due_day: number;
+  ssa_payout_per_student: number;
+  active: boolean;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeacherRentPayment {
+  id: string;
+  teacher_id: string;
+  academic_year: number;
+  reference_month: number; // 1..12
+  expected_amount: number;
+  status: RentPaymentStatus;
+  paid_at: string | null;
+  paid_amount: number | null;
+  receipt_url: string | null;
+  paid_by_user_id: string | null;
+  notes: string | null;
+}
+
+export interface Course {
+  id: string;
+  subject_id: string;
+  modality: Modality;
+  enrollment_fee: number;
+  monthly_fee: number;
+  max_discount_pct: number;
+  receiver_type: ReceiverType;
+  payout_recipient_teacher_id: string | null;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CourseTeacher {
+  course_id: string;
+  teacher_id: string;
+}
+
+export interface ClassItem {
+  id: string;
+  course_id: string;
+  code: string;
+  name: string;
+  teacher_id: string | null;
+  format: ClassFormat;
+  max_students: number | null;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClassSchedule {
+  id: string;
+  class_id: string;
+  day_of_week: number; // 0=Dom .. 6=Sab
+  start_time: string;
+  end_time: string;
+  room: string | null;
+}
+
+export interface ComboRule {
+  id: string;
+  modality_group: ModalityGroup;
+  subject_id: string;
+  min_subjects: 2 | 3 | 4;
+  unit_monthly_price: number;
+  updated_at: string;
+}
+
+export interface Student {
+  id: string;
+  registration_number: string;
+  lead_id: string | null;
+  full_name: string;
+  whatsapp: string | null;
+  birth_date: string | null;
+  school_id: string | null;
+  guardian_name: string | null;
+  guardian_whatsapp: string | null;
+  guardian_cpf: string | null;
+  guardian_email: string | null;
+  format: ClassFormat;
+  due_day: number;
+  enrolled_at: string;
+  notes: string | null;
+  avatar_url: string | null;
+  received_handout: boolean;
+  pedagogical_level: number | null;
+  asaas_customer_id: string | null;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Enrollment {
+  id: string;
+  student_id: string;
+  academic_year: number;
+  course_id: string;
+  class_id: string | null;
+  teacher_id: string | null;
+  modality: Modality;
+  base_monthly_fee: number;
+  combo_monthly_fee: number;
+  discount_pct: number;
+  discount_amount: number;
+  net_monthly_fee: number;
+  enrollment_fee: number;
+  enrolled_at: string;
+  ended_at: string | null;
+  status: 'active' | 'paused' | 'cancelled';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PedagogicalEvaluation {
+  id: string;
+  student_id: string;
+  academic_year: number;
+  code: EvaluationCode;
+  completed: boolean;
+  completed_at: string | null;
+  score: number | null;
+  notes: string | null;
+}
+
+export interface Installment {
+  id: string;
+  student_id: string;
+  academic_year: number;
+  billing_scope: BillingScope;
+  enrollment_id: string | null;
+  teacher_id: string | null;
+  kind: 'enrollment_fee' | 'tuition';
+  reference_month: number; // 0 = MAT, 1..12 = JAN..DEZ
+  due_date: string | null;
+  gross_amount: number;
+  discount_amount: number;
+  net_amount: number;
+  status: InstallmentStatus;
+  paid_at: string | null;
+  paid_amount: number | null;
+  payment_method: 'pix' | 'boleto' | 'cash' | 'card' | 'transfer' | null;
+  receipt_url: string | null;
+  asaas_payment_id: string | null;
+  asaas_invoice_url: string | null;
+  asaas_pix_payload: string | null;
+  paid_by_user_id: string | null;
+  paid_via: 'manual' | 'ai_assisted' | 'asaas_webhook' | null;
+  notes: string | null;
+}
+
+export interface CrmPendingLead {
+  id: string;
+  name: string;
+  phone: string;
+  avatar_url: string | null;
+  source: string;
+  enrollment_status: 'pendente' | 'matriculado';
+  created_at: string;
+}
+
+export interface AdmSettings {
+  id: boolean;
+  whatsapp_client_mode: 'crm_shared' | 'custom';
+  whatsapp_client_instance: string;
+  whatsapp_team_instance: string;
+  whatsapp_team_phone: string;
+  whatsapp_team_status: 'connected' | 'disconnected' | 'connecting';
+  openrouter_model: string;
+  asaas_environment: 'sandbox' | 'production';
+  feedback_whatsapp: string;
+  pix_charge_template: string;
+  updated_at: string;
+}
+
+export interface CrmWhatsAppSettings {
+  instance_name: string;
+  phone: string;
+  status: 'connected' | 'disconnected' | 'connecting';
+}
+
+export interface MiniDashStats {
+  totalStudents: number;
+  enemStudents: number;
+  ssaStudents: number;
+  totalEnrollments: number;
+  bySubject: Array<{ code: string; count: number }>;
+}

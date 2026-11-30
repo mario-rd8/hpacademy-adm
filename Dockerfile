@@ -1,0 +1,31 @@
+# Estágio 1: Build do Frontend (BD-Perfect - variáveis VITE_* congeladas no build time)
+FROM node:20-alpine AS builder
+WORKDIR /app
+
+ARG VITE_SUPABASE_URL
+ARG VITE_SUPABASE_ANON_KEY
+ARG VITE_CRM_URL=https://crm.hpacademy.com.br
+
+ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL
+ENV VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY
+ENV VITE_CRM_URL=$VITE_CRM_URL
+
+COPY package*.json ./
+RUN npm ci
+
+COPY . .
+RUN npm run build
+
+# Estágio 2: Servidor Node.js leve (serve dist/ + API segura OpenRouter/Evolution/Asaas)
+FROM node:20-alpine
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV PORT=3000
+
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/server.js ./server.js
+COPY --from=builder /app/package.json ./package.json
+
+EXPOSE 3000
+CMD ["node", "server.js"]
