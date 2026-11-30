@@ -1,5 +1,5 @@
 import { useState, useEffect, type FormEvent, type ChangeEvent } from 'react';
-import { Camera, CheckCircle2, KeyRound, Loader2, Save, User } from 'lucide-react';
+import { Camera, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Save, User } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { crmDb, supabase } from '../services/supabaseClient';
 import { formatPhoneMask, normalizePhoneToDb } from '../utils/format';
@@ -15,6 +15,8 @@ export function ProfileView() {
 
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [showOldPassword, setShowOldPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -221,26 +223,46 @@ export function ProfileView() {
           <label className="block text-xs font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
             Senha antiga
           </label>
-          <input
-            type="password"
-            value={oldPassword}
-            onChange={(e) => setOldPassword(e.target.value)}
-            placeholder="Digite sua senha atual"
-            className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3.5 py-2.5 text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#012d63]/15"
-          />
+          <div className="relative">
+            <input
+              type={showOldPassword ? 'text' : 'password'}
+              value={oldPassword}
+              onChange={(e) => setOldPassword(e.target.value)}
+              placeholder="Digite sua senha atual"
+              className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] pl-3.5 pr-10 py-2.5 text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#012d63]/15"
+            />
+            <button
+              type="button"
+              onClick={() => setShowOldPassword((v) => !v)}
+              aria-label="Mostrar ou ocultar senha antiga"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8a94a6] hover:text-[#012d63] transition-colors cursor-pointer"
+            >
+              {showOldPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
 
         <div>
           <label className="block text-xs font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
             Senha nova
           </label>
-          <input
-            type="password"
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            placeholder="Mínimo 6 caracteres"
-            className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3.5 py-2.5 text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#012d63]/15"
-          />
+          <div className="relative">
+            <input
+              type={showNewPassword ? 'text' : 'password'}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Mínimo 6 caracteres"
+              className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] pl-3.5 pr-10 py-2.5 text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#012d63]/15"
+            />
+            <button
+              type="button"
+              onClick={() => setShowNewPassword((v) => !v)}
+              aria-label="Mostrar ou ocultar senha nova"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8a94a6] hover:text-[#012d63] transition-colors cursor-pointer"
+            >
+              {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
       </div>
 

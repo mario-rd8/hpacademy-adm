@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowUp,
   Check,
@@ -37,6 +37,7 @@ export interface ChatMessage {
 interface ConversationalHomeProps {
   messages: ChatMessage[];
   busy: boolean;
+  conversationKey: number;
   onSendMessage: (text: string, attachment?: { name: string; dataUrl: string }) => void;
   onResolveActionCard: (messageId: string, card: AiActionCard, approved: boolean) => Promise<void>;
 }
@@ -44,16 +45,20 @@ interface ConversationalHomeProps {
 export function ConversationalHome({
   messages,
   busy,
+  conversationKey,
   onSendMessage,
   onResolveActionCard,
 }: ConversationalHomeProps) {
   const { displayName, session } = useAuth();
   const [input, setInput] = useState('');
-  const [attachment, setAttachment] = useState<{ name: string; dataUrl: string; isImage: boolean } | null>(
-    null
-  );
+  const [attachment, setAttachment] = useState<{
+    name: string;
+    dataUrl: string;
+    isImage: boolean;
+  } | null>(null);
   const [confirmingMsgId, setConfirmingMsgId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const [ideaModalOpen, setIdeaModalOpen] = useState(false);
   const [ideaText, setIdeaText] = useState('');
@@ -62,6 +67,12 @@ export function ConversationalHome({
 
   const hasStarted = messages.length > 0;
   const firstName = getFirstName(displayName);
+
+  useEffect(() => {
+    if (hasStarted) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, busy, hasStarted]);
 
   function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -169,8 +180,7 @@ export function ConversationalHome({
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
-      {/* Input oculto para anexar comprovantes (imagem ou PDF) */}
+    <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
       <input
         ref={fileInputRef}
         type="file"
@@ -179,228 +189,163 @@ export function ConversationalHome({
         onChange={handleFileChange}
       />
 
-      {!hasStarted ? (
-        <div className="flex-1 flex flex-col items-center justify-center px-4 pb-8">
-          <div className="w-full max-w-2xl text-center">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-[#012d63]/6 px-3 py-1 text-[11px] font-semibold text-[#012d63] mb-4">
-              <Sparkles className="h-3.5 w-3.5 text-[#eb5b29]" />
-              Assistente ADM · HP Academy
-            </div>
+      {/* Espaçador superior flexível: encolhe suavemente quando a conversa inicia, fazendo a caixa descer para o rodapé */}
+      <div
+        className={`transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          hasStarted ? 'flex-none h-0' : 'flex-1'
+        }`}
+      />
 
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#012d63] tracking-tight mb-6">
-              Olá, {firstName}! Como posso te ajudar?
-            </h1>
-
-            <form
-              onSubmit={handleSubmit}
-              className="rounded-3xl bg-white border border-[#e5e9f0] shadow-lg shadow-[#012d63]/5 p-3 focus-within:border-[#012d63]/40 focus-within:ring-4 focus-within:ring-[#012d63]/8 transition-all"
+      {/* Área de mensagens: expande suavemente quando hasStarted = true */}
+      <div
+        className={`transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] overflow-y-auto px-4 ${
+          hasStarted ? 'flex-1 py-6 opacity-100' : 'flex-none max-h-0 py-0 opacity-0 pointer-events-none'
+        }`}
+      >
+        <div className="mx-auto max-w-2xl space-y-4">
+          {messages.map((m) => (
+            <div
+              key={m.id}
+              className={`flex flex-col animate-fade-up-soft ${
+                m.role === 'user' ? 'items-end' : 'items-start'
+              }`}
             >
-              {attachment && (
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-[#f6f7f9] border border-[#e5e9f0] px-3 py-2 text-xs">
-                  <span className="inline-flex items-center gap-2 font-semibold text-[#012d63] truncate">
-                    <FileText className="h-4 w-4 text-[#eb5b29] shrink-0" />
-                    {attachment.name}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachment(null)}
-                    className="text-[#8a94a6] hover:text-red-600 cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              )}
-
-              <textarea
-                rows={2}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSubmit(e);
-                  }
-                }}
-                placeholder="Pergunte sobre alunos, inadimplentes, horários ou envie um comprovante..."
-                className="w-full resize-none bg-transparent px-2 pt-1 text-sm sm:text-base text-[#0f1f38] placeholder:text-[#8a94a6] focus:outline-none"
-              />
-              <div className="flex items-center justify-between pt-2">
-                <button
-                  type="button"
-                  title="Anexar comprovante (Imagem ou PDF)"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-9 w-9 rounded-full border border-[#e5e9f0] text-[#5a6577] hover:text-[#012d63] hover:bg-[#f6f7f9] flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={busy || (!input.trim() && !attachment)}
-                  aria-label="Enviar mensagem"
-                  className="h-9 w-9 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] disabled:opacity-40 text-white flex items-center justify-center shadow-sm transition-all cursor-pointer"
-                >
-                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
-                </button>
+              <div
+                className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                  m.role === 'user'
+                    ? 'bg-[#012d63] text-white rounded-br-sm'
+                    : 'bg-white border border-[#e5e9f0] text-[#0f1f38] rounded-bl-sm shadow-2xs'
+                }`}
+              >
+                {m.attachmentName && (
+                  <div className="mb-2 inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-2.5 py-1 text-xs font-semibold">
+                    <FileText className="h-3.5 w-3.5" />
+                    {m.attachmentName}
+                  </div>
+                )}
+                <div>{m.content}</div>
               </div>
-            </form>
 
-            {/* Sugestões rápidas */}
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-[#e5e9f0] hover:border-[#eb5b29]/40 hover:text-[#eb5b29] px-3.5 py-2 text-xs font-semibold text-[#0f1f38] shadow-2xs transition-all cursor-pointer"
-              >
-                <FileUp className="h-3.5 w-3.5 text-[#eb5b29]" />
-                Enviar comprovante de pagamento
-              </button>
-              <button
-                type="button"
-                onClick={() => onSendMessage('Quais alunos estão inadimplentes este mês?')}
-                className="rounded-xl bg-white border border-[#e5e9f0] hover:border-[#012d63]/30 hover:text-[#012d63] px-3.5 py-2 text-xs font-semibold text-[#5a6577] shadow-2xs transition-all cursor-pointer"
-              >
-                Listar inadimplentes do mês
-              </button>
-              <button
-                type="button"
-                onClick={() => onSendMessage('Quantos alunos ativos temos por professor?')}
-                className="rounded-xl bg-white border border-[#e5e9f0] hover:border-[#012d63]/30 hover:text-[#012d63] px-3.5 py-2 text-xs font-semibold text-[#5a6577] shadow-2xs transition-all cursor-pointer"
-              >
-                Contagem por professor
-              </button>
-            </div>
-
-            <div className="mt-5">
-              <button
-                type="button"
-                onClick={() => setIdeaModalOpen(true)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5a6577] hover:text-[#eb5b29] underline underline-offset-4 transition-colors cursor-pointer"
-              >
-                <Lightbulb className="h-3.5 w-3.5 text-[#eb5b29]" />
-                Manda uma ideia para Mário
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* Fluxo de conversa estilo Gemini */
-        <>
-          <div className="flex-1 overflow-y-auto px-4 py-6">
-            <div className="mx-auto max-w-2xl space-y-4">
-              {messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
-                >
-                  <div
-                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
-                      m.role === 'user'
-                        ? 'bg-[#012d63] text-white rounded-br-sm'
-                        : 'bg-white border border-[#e5e9f0] text-[#0f1f38] rounded-bl-sm shadow-2xs'
-                    }`}
-                  >
-                    {m.attachmentName && (
-                      <div className="mb-2 inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-2.5 py-1 text-xs font-semibold">
-                        <FileText className="h-3.5 w-3.5" />
-                        {m.attachmentName}
-                      </div>
-                    )}
-                    <div>{m.content}</div>
+              {m.actionCard && (
+                <div className="mt-2 w-full max-w-md rounded-2xl border border-[#012d63]/20 bg-white p-4 shadow-md space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+                      <ShieldCheck className="h-4 w-4 text-[#eb5b29]" />
+                      {m.actionCard.title}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        m.actionCard.status === 'confirmed'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : m.actionCard.status === 'rejected'
+                            ? 'bg-slate-100 text-slate-500'
+                            : 'bg-amber-50 text-amber-700'
+                      }`}
+                    >
+                      {m.actionCard.status === 'confirmed'
+                        ? 'Confirmado'
+                        : m.actionCard.status === 'rejected'
+                          ? 'Cancelado'
+                          : 'Aguardando confirmação'}
+                    </span>
                   </div>
 
-                  {/* Card de Confirmação Obrigatório (Execução Assistida) */}
-                  {m.actionCard && (
-                    <div className="mt-2 w-full max-w-md rounded-2xl border border-[#012d63]/20 bg-white p-4 shadow-md space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#012d63]">
-                          <ShieldCheck className="h-4 w-4 text-[#eb5b29]" />
-                          {m.actionCard.title}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            m.actionCard.status === 'confirmed'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : m.actionCard.status === 'rejected'
-                                ? 'bg-slate-100 text-slate-500'
-                                : 'bg-amber-50 text-amber-700'
-                          }`}
-                        >
-                          {m.actionCard.status === 'confirmed'
-                            ? 'Confirmado'
-                            : m.actionCard.status === 'rejected'
-                              ? 'Cancelado'
-                              : 'Aguardando confirmação'}
-                        </span>
-                      </div>
+                  <p className="text-xs text-[#5a6577] leading-relaxed">{m.actionCard.summary}</p>
 
-                      <p className="text-xs text-[#5a6577] leading-relaxed">
-                        {m.actionCard.summary}
-                      </p>
-
-                      {m.actionCard.status === 'pending' && (
-                        <div className="flex items-center justify-end gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled={confirmingMsgId === m.id}
-                            onClick={() => handleCardDecision(m.id, m.actionCard!, false)}
-                            className="rounded-xl px-3.5 py-1.5 text-xs font-semibold text-[#5a6577] hover:bg-[#f6f7f9] cursor-pointer"
-                          >
-                            Cancelar
-                          </button>
-                          <button
-                            type="button"
-                            disabled={confirmingMsgId === m.id}
-                            onClick={() => handleCardDecision(m.id, m.actionCard!, true)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-1.5 text-xs font-bold shadow-xs disabled:opacity-60 cursor-pointer"
-                          >
-                            {confirmingMsgId === m.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Check className="h-3.5 w-3.5" />
-                            )}
-                            Confirmar e Executar
-                          </button>
-                        </div>
-                      )}
+                  {m.actionCard.status === 'pending' && (
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={confirmingMsgId === m.id}
+                        onClick={() => handleCardDecision(m.id, m.actionCard!, false)}
+                        className="rounded-xl px-3.5 py-1.5 text-xs font-semibold text-[#5a6577] hover:bg-[#f6f7f9] cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={confirmingMsgId === m.id}
+                        onClick={() => handleCardDecision(m.id, m.actionCard!, true)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-1.5 text-xs font-bold shadow-xs disabled:opacity-60 cursor-pointer"
+                      >
+                        {confirmingMsgId === m.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                        Confirmar e Executar
+                      </button>
                     </div>
                   )}
                 </div>
-              ))}
-
-              {busy && (
-                <div className="flex justify-start">
-                  <div className="rounded-2xl rounded-bl-sm bg-white border border-[#e5e9f0] px-4 py-3 text-xs font-semibold text-[#5a6577] inline-flex items-center gap-2">
-                    <Loader2 className="h-4 w-4 animate-spin text-[#eb5b29]" />
-                    Consultando dados do HP Academy...
-                  </div>
-                </div>
               )}
             </div>
-          </div>
+          ))}
 
-          <div className="shrink-0 border-t border-[#e5e9f0] bg-[#f6f7f9]/90 backdrop-blur-sm px-4 py-3 safe-pb">
-            <div className="mx-auto max-w-2xl space-y-2">
-              {attachment && (
-                <div className="flex items-center justify-between rounded-xl bg-white border border-[#e5e9f0] px-3 py-1.5 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#012d63] truncate">
-                    <FileText className="h-3.5 w-3.5 text-[#eb5b29]" />
-                    {attachment.name}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachment(null)}
-                    className="text-[#8a94a6] hover:text-red-600 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
+          {busy && (
+            <div className="flex justify-start animate-fade-up-soft">
+              <div className="rounded-2xl rounded-bl-sm bg-white border border-[#e5e9f0] px-4 py-3 text-xs font-semibold text-[#5a6577] inline-flex items-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin text-[#eb5b29]" />
+                Consultando dados do HP Academy...
+              </div>
+            </div>
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+      </div>
 
-              <form
-                onSubmit={handleSubmit}
-                className="flex items-end gap-2 rounded-2xl bg-white border border-[#e5e9f0] px-3 py-2 shadow-sm focus-within:border-[#012d63]/40"
-              >
+      {/* Bloco central / rodapé com transição suave única */}
+      <div
+        key={conversationKey}
+        className={`shrink-0 px-4 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          hasStarted
+            ? 'border-t border-[#e5e9f0] bg-[#f6f7f9]/95 backdrop-blur-sm py-3 safe-pb'
+            : 'pb-8'
+        }`}
+      >
+        <div className="mx-auto max-w-2xl">
+          {/* Saudação com fade-up delicado ao abrir / clicar em Nova Conversa */}
+          {!hasStarted && (
+            <div className="text-center mb-6 animate-fade-up-soft">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#012d63]/6 px-3 py-1 text-[11px] font-semibold text-[#012d63] mb-3">
+                <Sparkles className="h-3.5 w-3.5 text-[#eb5b29]" />
+                Assistente ADM · HP Academy
+              </div>
+
+              <h1 className="text-2xl sm:text-3xl font-bold text-[#012d63] tracking-tight">
+                Olá, {firstName}! Como posso te ajudar?
+              </h1>
+            </div>
+          )}
+
+          {/* Caixa de entrada contínua (desliza suavemente do centro até o rodapé) */}
+          <form
+            onSubmit={handleSubmit}
+            style={!hasStarted ? { animationDelay: '70ms' } : undefined}
+            className={`bg-white border border-[#e5e9f0] transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] focus-within:border-[#012d63]/40 ${
+              hasStarted
+                ? 'rounded-2xl px-3 py-2 shadow-sm'
+                : 'rounded-3xl p-3 shadow-lg shadow-[#012d63]/5 focus-within:ring-4 focus-within:ring-[#012d63]/8 animate-fade-up-soft'
+            }`}
+          >
+            {attachment && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-[#f6f7f9] border border-[#e5e9f0] px-3 py-1.5 text-xs">
+                <span className="inline-flex items-center gap-2 font-semibold text-[#012d63] truncate">
+                  <FileText className="h-3.5 w-3.5 text-[#eb5b29] shrink-0" />
+                  {attachment.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAttachment(null)}
+                  className="text-[#8a94a6] hover:text-red-600 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className={hasStarted ? 'flex items-end gap-2' : 'block'}>
+              {hasStarted && (
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -409,19 +354,29 @@ export function ConversationalHome({
                 >
                   <Plus className="h-4 w-4" />
                 </button>
-                <textarea
-                  rows={1}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSubmit(e);
-                    }
-                  }}
-                  placeholder="Digite sua mensagem ou anexe um comprovante..."
-                  className="flex-1 resize-none bg-transparent py-1.5 text-sm text-[#0f1f38] placeholder:text-[#8a94a6] focus:outline-none"
-                />
+              )}
+
+              <textarea
+                rows={hasStarted ? 1 : 2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSubmit(e);
+                  }
+                }}
+                placeholder={
+                  hasStarted
+                    ? 'Digite sua mensagem ou anexe um comprovante...'
+                    : 'Pergunte sobre alunos, inadimplentes, horários ou envie um comprovante...'
+                }
+                className={`resize-none bg-transparent text-[#0f1f38] placeholder:text-[#8a94a6] focus:outline-none ${
+                  hasStarted ? 'flex-1 py-1.5 text-sm' : 'w-full px-2 pt-1 text-sm sm:text-base'
+                }`}
+              />
+
+              {hasStarted ? (
                 <button
                   type="submit"
                   disabled={busy || (!input.trim() && !attachment)}
@@ -429,11 +384,83 @@ export function ConversationalHome({
                 >
                   {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
                 </button>
-              </form>
+              ) : (
+                <div className="flex items-center justify-between pt-2">
+                  <button
+                    type="button"
+                    title="Anexar comprovante (Imagem ou PDF)"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-9 w-9 rounded-full border border-[#e5e9f0] text-[#5a6577] hover:text-[#012d63] hover:bg-[#f6f7f9] flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={busy || (!input.trim() && !attachment)}
+                    aria-label="Enviar mensagem"
+                    className="h-9 w-9 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] disabled:opacity-40 text-white flex items-center justify-center shadow-sm transition-all cursor-pointer"
+                  >
+                    {busy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ArrowUp className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
-          </div>
-        </>
-      )}
+          </form>
+
+          {/* Sugestões rápidas + Manda uma ideia (somente antes da 1ª mensagem) */}
+          {!hasStarted && (
+            <div style={{ animationDelay: '130ms' }} className="animate-fade-up-soft text-center">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-[#e5e9f0] hover:border-[#eb5b29]/40 hover:text-[#eb5b29] px-3.5 py-2 text-xs font-semibold text-[#0f1f38] shadow-2xs transition-all cursor-pointer"
+                >
+                  <FileUp className="h-3.5 w-3.5 text-[#eb5b29]" />
+                  Enviar comprovante de pagamento
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSendMessage('Quais alunos estão inadimplentes este mês?')}
+                  className="rounded-xl bg-white border border-[#e5e9f0] hover:border-[#012d63]/30 hover:text-[#012d63] px-3.5 py-2 text-xs font-semibold text-[#5a6577] shadow-2xs transition-all cursor-pointer"
+                >
+                  Listar inadimplentes do mês
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSendMessage('Quantos alunos ativos temos por professor?')}
+                  className="rounded-xl bg-white border border-[#e5e9f0] hover:border-[#012d63]/30 hover:text-[#012d63] px-3.5 py-2 text-xs font-semibold text-[#5a6577] shadow-2xs transition-all cursor-pointer"
+                >
+                  Contagem por professor
+                </button>
+              </div>
+
+              <div className="mt-5">
+                <button
+                  type="button"
+                  onClick={() => setIdeaModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5a6577] hover:text-[#eb5b29] underline underline-offset-4 transition-colors cursor-pointer"
+                >
+                  <Lightbulb className="h-3.5 w-3.5 text-[#eb5b29]" />
+                  Manda uma ideia para Mário
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Espaçador inferior flexível (centraliza a caixa quando ainda não iniciou conversa) */}
+      <div
+        className={`transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          hasStarted ? 'flex-none h-0' : 'flex-1'
+        }`}
+      />
 
       {/* Modal: Manda uma ideia para Mário */}
       {ideaModalOpen && (

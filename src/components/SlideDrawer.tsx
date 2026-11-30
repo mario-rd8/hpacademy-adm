@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 interface SlideDrawerProps {
@@ -13,9 +13,9 @@ interface SlideDrawerProps {
 
 /**
  * Gaveta lateral sobreposta ao conversacional.
- * - Modo normal: ocupa ~640px à direita (desktop) para manter o chat visível.
- * - Modo expanded (Calendário / Dashboard): ocupa toda a área à direita do menu lateral fixo
- *   (md:left-64 right-0), NUNCA cobrindo o menu esquerdo.
+ * - Entrada e saída suaves pela lateral direita tanto no desktop quanto no mobile.
+ * - No mobile, fica abaixo do header fixo (top-[57px]) para manter logo + menu sanduíche sempre visíveis.
+ * - No desktop, nunca cobre o menu lateral esquerdo (md:left-64).
  */
 export function SlideDrawer({
   open,
@@ -26,6 +26,23 @@ export function SlideDrawer({
   onClose,
   children,
 }: SlideDrawerProps) {
+  const [mounted, setMounted] = useState(open);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      const raf1 = requestAnimationFrame(() => {
+        requestAnimationFrame(() => setVisible(true));
+      });
+      return () => cancelAnimationFrame(raf1);
+    } else {
+      setVisible(false);
+      const timer = setTimeout(() => setMounted(false), 320);
+      return () => clearTimeout(timer);
+    }
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -35,22 +52,24 @@ export function SlideDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   return (
-    <div className="fixed inset-0 md:left-64 z-20 flex justify-end pointer-events-none">
-      {/* Backdrop sutil apenas na área à direita do menu */}
+    <div className="fixed inset-x-0 bottom-0 top-[57px] md:top-0 md:left-64 z-20 flex justify-end pointer-events-none">
+      {/* Backdrop suave (clicar fora fecha com animação) */}
       <div
-        className="fixed inset-0 md:left-64 bg-[#012d63]/18 backdrop-blur-[1px] pointer-events-auto transition-opacity"
         onClick={onClose}
+        className={`fixed inset-x-0 bottom-0 top-[57px] md:top-0 md:left-64 bg-[#012d63]/20 backdrop-blur-[1.5px] transition-opacity duration-300 ease-out ${
+          visible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
       />
 
-      {/* Painel da Gaveta */}
+      {/* Painel da Gaveta — desliza suavemente pela direita em desktop e mobile */}
       <section
         aria-label={title}
-        className={`relative z-10 pointer-events-auto h-full bg-white shadow-2xl border-l border-[#e5e9f0] flex flex-col animate-sheet-up md:animate-drawer-desktop ${
+        className={`relative z-10 pointer-events-auto h-full bg-white shadow-2xl border-l border-[#e5e9f0] flex flex-col transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           expanded ? 'w-full' : 'w-full md:w-[640px] lg:w-[700px] max-w-full'
-        }`}
+        } ${visible ? 'translate-x-0' : 'translate-x-full'}`}
       >
         <header className="shrink-0 flex items-center justify-between gap-3 px-5 py-4 border-b border-[#e5e9f0] bg-white">
           <div className="min-w-0">

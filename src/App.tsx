@@ -69,6 +69,7 @@ function AdmWorkspace() {
   const [activeSection, setActiveSection] = useState<DrawerSection>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [conversationKey, setConversationKey] = useState(0);
   const [chatBusy, setChatBusy] = useState(false);
   const [dashRefreshKey, setDashRefreshKey] = useState(0);
   const [billingStudentId, setBillingStudentId] = useState<string | null>(null);
@@ -210,6 +211,7 @@ function AdmWorkspace() {
   function handleNewConversation() {
     setMessages([]);
     setActiveSection(null);
+    setConversationKey((k) => k + 1);
   }
 
   const drawerInfo = activeSection ? DRAWER_META[activeSection] : null;
@@ -225,21 +227,25 @@ function AdmWorkspace() {
       />
 
       <main className="flex-1 flex flex-col min-w-0 h-dvh relative">
-        <header className="md:hidden shrink-0 flex items-center justify-between px-4 py-3 bg-white border-b border-[#e5e9f0]">
+        <header className="md:hidden shrink-0 z-30 flex items-center justify-between px-4 py-3 bg-white border-b border-[#e5e9f0]">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="Abrir menu"
-            className="p-2 -ml-2 rounded-xl text-[#012d63] hover:bg-[#f6f7f9]"
+            className="p-2 -ml-2 rounded-xl text-[#012d63] hover:bg-[#f6f7f9] cursor-pointer"
           >
             <Menu className="h-5 w-5" />
           </button>
-          <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveSection(null)}
+            className="flex items-center gap-1.5 cursor-pointer"
+          >
             <img src="/assets/HPAcademy_horizontal.svg" alt="HP Academy" className="h-6 w-auto" />
             <span className="rounded bg-[#eb5b29]/12 px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#eb5b29]">
               ADM
             </span>
-          </div>
+          </button>
           <div className="w-9" />
         </header>
 
@@ -248,6 +254,7 @@ function AdmWorkspace() {
         <ConversationalHome
           messages={messages}
           busy={chatBusy}
+          conversationKey={conversationKey}
           onSendMessage={handleSendMessage}
           onResolveActionCard={handleResolveActionCard}
         />

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
+  Download,
   Loader2,
   MessageCircle,
   School as SchoolIcon,
@@ -300,6 +301,49 @@ export function DashboardView() {
       .sort((a, b) => b.count - a.count);
   }, [students, schoolMap]);
 
+  function handleDownloadCsv() {
+    const lines: string[] = [];
+    lines.push(`HP ACADEMY ADM - RELATORIO DASHBOARD (${academicYear})`);
+    lines.push('');
+    lines.push('RESUMO GERAL;VALOR');
+    lines.push(`Total de Alunos Ativos;${headerCounts.totalStudents}`);
+    lines.push(`Alunos ENEM;${headerCounts.enem}`);
+    lines.push(`Alunos SSA;${headerCounts.ssa}`);
+    lines.push(`Total de Matriculas;${headerCounts.totalEnrollments}`);
+    lines.push(`Faturamento Real HP (${academicYear});${hpSummary.totalRevenue.toFixed(2)}`);
+    lines.push(`Alugueis Recebidos (${academicYear});${hpSummary.totalRent.toFixed(2)}`);
+    lines.push(`Repasse SSA Integral / Mes;${hpSummary.monthlySsaPayoutEstimate.toFixed(2)}`);
+    lines.push('');
+    lines.push('MES;FATURAMENTO REAL HP (R$);ALUNOS SSA;ESTIMATIVA PARCEIROS (R$);ALUNOS PARCEIROS');
+    hpMonthlySeries.forEach((hp, idx) => {
+      const p = partnerMonthlySeries[idx];
+      lines.push(
+        `${hp.label};${hp.revenue.toFixed(2)};${hp.students};${(p?.revenue ?? 0).toFixed(2)};${p?.students ?? 0}`
+      );
+    });
+    lines.push('');
+    lines.push('INADIMPLENTES;PENDENCIAS;TOTAL EM ABERTO (R$)');
+    delinquents.forEach((d) => {
+      lines.push(
+        `"${d.student.full_name.replace(/"/g, '""')}";"${d.labels.join(', ')}";${d.totalDue.toFixed(2)}`
+      );
+    });
+    lines.push('');
+    lines.push('RANKING ESCOLAS DE ORIGEM;ALUNOS');
+    schoolRanking.forEach((sc) => {
+      lines.push(`"${sc.name.replace(/"/g, '""')}";${sc.count}`);
+    });
+
+    const csv = '\uFEFF' + lines.join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dashboard-hp-academy-${academicYear}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-sm text-[#5a6577] gap-2">
@@ -337,17 +381,29 @@ export function DashboardView() {
           ))}
         </div>
 
-        <select
-          value={academicYear}
-          onChange={(e) => setAcademicYear(Number(e.target.value))}
-          className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-1.5 text-xs font-bold text-[#012d63]"
-        >
-          {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
-            <option key={y} value={y}>
-              Ano {y}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadCsv}
+            title="Baixar relatório do Dashboard em CSV (Excel)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download
+          </button>
+
+          <select
+            value={academicYear}
+            onChange={(e) => setAcademicYear(Number(e.target.value))}
+            className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-1.5 text-xs font-bold text-[#012d63]"
+          >
+            {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
+              <option key={y} value={y}>
+                Ano {y}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* KPIs rápidos do Caixa Real HP */}

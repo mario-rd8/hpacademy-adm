@@ -31,17 +31,34 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
 
   async function loadLists() {
     setLoading(true);
-    const [stuRes, crmRes] = await Promise.all([
+    const [stuRes, stagesRes] = await Promise.all([
       admDb().from('students').select('*').order('full_name'),
-      crmDb()
+      crmDb().from('stages').select('id, slug, name'),
+    ]);
+
+    setStudents((stuRes.data ?? []) as Student[]);
+
+    // Filtra estritamente apenas a coluna "Ganho" do Kanban do CRM
+    const wonStageIds = (stagesRes.data ?? [])
+      .filter((st) => {
+        const s = `${st.slug || ''} ${st.name || ''}`.toLowerCase();
+        return s.includes('ganho') || s.includes('won');
+      })
+      .map((st) => st.id);
+
+    if (wonStageIds.length > 0) {
+      const { data: crmData } = await crmDb()
         .from('leads')
         .select('id, name, phone, avatar_url, source, enrollment_status, created_at')
+        .in('stage_id', wonStageIds)
         .eq('enrollment_status', 'pendente')
         .order('last_activity_at', { ascending: false })
-        .limit(80),
-    ]);
-    setStudents((stuRes.data ?? []) as Student[]);
-    setCrmLeads((crmRes.data ?? []) as CrmPendingLead[]);
+        .limit(80);
+      setCrmLeads((crmData ?? []) as CrmPendingLead[]);
+    } else {
+      setCrmLeads([]);
+    }
+
     setLoading(false);
   }
 

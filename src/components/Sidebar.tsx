@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import {
   BarChart3,
   BookOpen,
   CalendarDays,
+  ChevronDown,
   ClipboardCheck,
   ExternalLink,
   FileBarChart2,
@@ -11,7 +13,6 @@ import {
   MessageSquarePlus,
   Receipt,
   Settings,
-  User,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -48,6 +49,9 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const { displayName, profile, signOut } = useAuth();
+  const isCadastroActive =
+    activeSection === 'students' || activeSection === 'teachers' || activeSection === 'courses';
+  const [cadastrosOpen, setCadastrosOpen] = useState<boolean>(false);
 
   function handleNav(section: DrawerSection) {
     onSelectSection(section);
@@ -95,7 +99,7 @@ export function Sidebar({
           type="button"
           onClick={onCloseMobile}
           aria-label="Fechar menu"
-          className="md:hidden p-1.5 rounded-lg text-[#5a6577] hover:bg-[#f6f7f9]"
+          className="md:hidden p-1.5 rounded-lg text-[#5a6577] hover:bg-[#f6f7f9] cursor-pointer"
         >
           <X className="h-5 w-5" />
         </button>
@@ -115,37 +119,58 @@ export function Sidebar({
           Nova Conversa
         </button>
 
-        {/* Grupo Cadastros */}
-        <div className="pt-1 pb-1">
-          <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-[#8a94a6]">
-            <FolderKanban className="h-3.5 w-3.5 text-[#012d63]" />
-            Cadastros
-          </div>
-          <div className="ml-4 pl-2.5 border-l border-[#e5e9f0] space-y-0.5 mt-0.5">
-            <button
-              type="button"
-              onClick={() => handleNav('students')}
-              className={subItemClass(activeSection === 'students')}
-            >
-              <GraduationCap className="h-3.5 w-3.5" />
-              Alunos
-            </button>
-            <button
-              type="button"
-              onClick={() => handleNav('teachers')}
-              className={subItemClass(activeSection === 'teachers')}
-            >
-              <UserCheck className="h-3.5 w-3.5" />
-              Professores
-            </button>
-            <button
-              type="button"
-              onClick={() => handleNav('courses')}
-              className={subItemClass(activeSection === 'courses')}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              Matérias e Cursos
-            </button>
+        {/* Grupo Cadastros com mesmo peso dos demais + efeito cortina */}
+        <div>
+          <button
+            type="button"
+            onClick={() => setCadastrosOpen((v) => !v)}
+            className={`${navItemClass(isCadastroActive && !cadastrosOpen)} justify-between`}
+          >
+            <span className="flex items-center gap-2.5">
+              <FolderKanban className="h-4 w-4 shrink-0" />
+              Cadastros
+            </span>
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 transition-transform duration-300 ease-out ${
+                cadastrosOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {/* Cortina suave com CSS grid-rows */}
+          <div
+            className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              cadastrosOpen ? 'grid-rows-[1fr] opacity-100 mt-1' : 'grid-rows-[0fr] opacity-0'
+            }`}
+          >
+            <div className="overflow-hidden">
+              <div className="ml-4 pl-2.5 border-l border-[#e5e9f0] space-y-0.5 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleNav('students')}
+                  className={subItemClass(activeSection === 'students')}
+                >
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  Alunos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNav('teachers')}
+                  className={subItemClass(activeSection === 'teachers')}
+                >
+                  <UserCheck className="h-3.5 w-3.5" />
+                  Professores
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNav('courses')}
+                  className={subItemClass(activeSection === 'courses')}
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  Matérias e Cursos
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -220,43 +245,39 @@ export function Sidebar({
         </a>
       </nav>
 
-      {/* Rodapé: Usuário + EvaFlow */}
-      <div className="p-3 border-t border-[#e5e9f0] space-y-2.5 bg-[#f6f7f9]/60">
-        <div className="rounded-2xl bg-white border border-[#e5e9f0] p-3 shadow-xs">
-          <div className="flex items-center gap-2.5 mb-2.5">
-            <div className="h-9 w-9 rounded-xl bg-[#012d63] text-white flex items-center justify-center font-bold text-xs shrink-0">
+      {/* Rodapé compacto: Bolinha + Nome/Role (abre Perfil) na mesma linha do ícone Sair */}
+      <div className="p-3 border-t border-[#e5e9f0] space-y-2 bg-[#f6f7f9]/60">
+        <div className="rounded-2xl bg-white border border-[#e5e9f0] px-2.5 py-2 shadow-2xs flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => handleNav('profile')}
+            title="Editar perfil"
+            className={`flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl p-1 transition-colors cursor-pointer ${
+              activeSection === 'profile' ? 'bg-[#012d63]/8' : 'hover:bg-[#f6f7f9]'
+            }`}
+          >
+            <div className="h-8 w-8 rounded-full bg-[#012d63] text-white flex items-center justify-center font-bold text-[11px] shrink-0">
               {displayName.slice(0, 2).toUpperCase()}
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-bold text-[#0f1f38] truncate">{displayName}</p>
-              <p className="text-[11px] text-[#8a94a6] capitalize truncate">
-                {profile?.role || 'Equipe ADM'}
+              <p className="text-xs font-bold text-[#0f1f38] truncate leading-tight">
+                {displayName}
+              </p>
+              <p className="text-[10.5px] text-[#8a94a6] capitalize truncate leading-tight mt-0.5">
+                {profile?.role || 'admin'}
               </p>
             </div>
-          </div>
+          </button>
 
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleNav('profile')}
-              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold border transition-colors cursor-pointer ${
-                activeSection === 'profile'
-                  ? 'bg-[#012d63] text-white border-[#012d63]'
-                  : 'bg-[#f6f7f9] text-[#0f1f38] border-[#e5e9f0] hover:border-[#012d63]/30'
-              }`}
-            >
-              <User className="h-3 w-3" />
-              Perfil
-            </button>
-            <button
-              type="button"
-              onClick={signOut}
-              className="flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold bg-[#f6f7f9] text-[#5a6577] border border-[#e5e9f0] hover:bg-red-50 hover:text-red-600 hover:border-red-200 transition-colors cursor-pointer"
-            >
-              <LogOut className="h-3 w-3" />
-              Sair
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={signOut}
+            title="Sair"
+            aria-label="Sair da conta"
+            className="p-2 rounded-xl text-[#8a94a6] hover:text-red-600 hover:bg-red-50 transition-colors shrink-0 cursor-pointer"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
         </div>
 
         <div className="flex justify-center pt-0.5">
@@ -271,16 +292,24 @@ export function Sidebar({
       {/* Desktop fixo */}
       <div className="hidden md:block shrink-0 h-dvh z-30">{content}</div>
 
-      {/* Mobile Drawer */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex">
-          <div
-            className="fixed inset-0 bg-[#012d63]/40 backdrop-blur-[2px]"
-            onClick={onCloseMobile}
-          />
-          <div className="relative z-10 h-full">{content}</div>
+      {/* Mobile Drawer com transição suave */}
+      <div
+        className={`fixed inset-0 z-50 md:hidden flex transition-opacity duration-300 ${
+          mobileOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <div
+          className="fixed inset-0 bg-[#012d63]/40 backdrop-blur-[2px]"
+          onClick={onCloseMobile}
+        />
+        <div
+          className={`relative z-10 h-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            mobileOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          {content}
         </div>
-      )}
+      </div>
     </>
   );
 }
