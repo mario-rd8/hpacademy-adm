@@ -20,13 +20,28 @@ import type {
 } from '../types/database.types';
 import { formatPhoneMask, normalizePhoneToDb } from '../utils/format';
 
+const DEFAULT_SETTINGS: AdmSettings = {
+  id: true,
+  whatsapp_client_mode: 'crm_shared',
+  whatsapp_client_instance: '',
+  whatsapp_team_instance: '',
+  whatsapp_team_phone: '',
+  whatsapp_team_status: 'disconnected',
+  openrouter_model: 'google/gemini-2.5-flash',
+  asaas_environment: 'sandbox',
+  feedback_whatsapp: '',
+  pix_charge_template:
+    'Olá {{nome_resp_financeiro}}! Segue o Pix da mensalidade referente a {{referencia}} no valor de {{valor}}. Você pode escanear o QR Code ou usar o código Pix Copia e Cola abaixo.',
+  updated_at: '',
+};
+
 export function SettingsView() {
   const { session } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const [settings, setSettings] = useState<AdmSettings | null>(null);
+  const [settings, setSettings] = useState<AdmSettings>(DEFAULT_SETTINGS);
   const [crmWa, setCrmWa] = useState<CrmWhatsAppSettings | null>(null);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [comboMap, setComboMap] = useState<Record<string, string>>({});
@@ -45,45 +60,57 @@ export function SettingsView() {
 
     async function loadAll() {
       setLoading(true);
-      const [cfgRes, crmWaRes, subRes, comboRes] = await Promise.all([
-        admDb().from('settings').select('*').eq('id', true).maybeSingle(),
-        crmDb()
-          .from('whatsapp_settings')
-          .select('instance_name, phone, status')
-          .eq('id', true)
-          .maybeSingle(),
-        admDb().from('subjects').select('*').eq('active', true).order('position'),
-        admDb().from('combo_rules').select('*'),
-      ]);
-
-      if (!active) return;
-
-      if (cfgRes.data) setSettings(cfgRes.data as AdmSettings);
-      if (crmWaRes.data) setCrmWa(crmWaRes.data as CrmWhatsAppSettings);
-      if (subRes.data) setSubjects(subRes.data as Subject[]);
-
-      const nextMap: Record<string, string> = {};
-      for (const r of (comboRes.data ?? []) as ComboRule[]) {
-        nextMap[`${r.modality_group}:${r.subject_id}:${r.min_subjects}`] = String(
-          Number(r.unit_monthly_price).toFixed(2)
-        );
-      }
-      setComboMap(nextMap);
-
-      // Tenta ler status das chaves no server.js (silencioso em dev sem backend)
       try {
-        const resp = await fetch('/api/settings/secrets', {
-          headers: { Authorization: `Bearer ${session?.access_token || ''}` },
-        });
-        if (resp.ok) {
-          const st = await resp.json();
-          if (active) setSecretsStatus(st);
-        }
-      } catch {
-        // ok em modo vite-only
-      }
+        const [cfgRes, crmWaRes, subRes, comboRes] = await Promise.all([
+          admDb().from('settings').select('*').eq('id', true).maybeSingle(),
+          crmDb()
+            .from('whatsapp_settings')
+            .select('instance_name, phone, status')
+            .eq('id', true)
+            .maybeSingle(),
+          admDb().from('subjects').select('*').eq('active', true).order('position'),
+          admDb().from('combo_rules').select('*'),
+        ]);
 
-      setLoading(false);
+        if (!active) return;
+
+        if (cfgRes.data) {
+          setSettings({ ...DEFAULT_SETTINGS, ...(cfgRes.data as AdmSettings) });
+        } else {
+          setSettings(DEFAULT_SETTINGS);
+        }
+        if (crmWaRes.data) setCrmWa(crmWaRes.data as CrmWhatsAppSettings);
+        if (subRes.data) setSubjects(subRes.data as Subject[]);
+
+        const nextMap: Record<string, string> = {};
+        for (const r of (comboRes.data ?? []) as ComboRule[]) {
+          nextMap[`${r.modality_group}:${r.subject_id}:${r.min_subjects}`] = String(
+            Number(r.unit_monthly_price).toFixed(2)
+          );
+        }
+        setComboMap(nextMap);
+
+        try {
+          const resp = await fetch('/api/settings/secrets', {
+            headers: { Authorization: `Bearer ${session?.access_token || ''}` },
+          });
+          if (resp.ok) {
+            const st = await resp.json();
+            if (active) setSecretsStatus(st);
+          }
+        } catch {
+          // ok em modo vite-only
+        }
+      } catch (err) {
+        if (active) {
+          setFeedback({
+            type: 'err',
+            text: err instanceof Error ? err.message : 'Erro ao carregar configurações.',
+          });
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
     }
 
     loadAll();
@@ -194,7 +221,7 @@ export function SettingsView() {
     }
   }
 
-  if (loading || !settings) {
+  if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-[#5a6577] gap-2 text-sm">
         <Loader2 className="h-5 w-5 animate-spin text-[#012d63]" />
