@@ -11,6 +11,7 @@ import { SettingsView } from './components/SettingsView';
 import { TeachersView } from './components/TeachersView';
 import { CoursesView } from './components/CoursesView';
 import { StudentsView } from './components/StudentsView';
+import { BillingView } from './components/BillingView';
 
 interface ChatMessage {
   id: string;
@@ -50,8 +51,8 @@ const DRAWER_META: Record<
     expanded: true,
   },
   billing: {
-    title: 'Emitir Cobrança',
-    subtitle: 'Em desenvolvimento na Sprint 3 — Asaas (SSA) e Pix BR Code (ENEM/Particular)',
+    title: 'Central de Cobrança',
+    subtitle: 'Asaas (SSA) e Pix BR Code com QR Code (ENEM / Particular)',
   },
   settings: {
     title: 'Configurações',
@@ -180,14 +181,7 @@ function AdmWorkspace() {
           />
         )}
         {activeSection === 'billing' && (
-          <SprintPlaceholder
-            sprint="Sprint 3"
-            title={
-              billingStudentId
-                ? 'Central de Cobrança (aluno pré-carregado)'
-                : 'Central de Cobrança (Asaas + Pix BR Code)'
-            }
-          />
+          <BillingView initialStudentId={billingStudentId} />
         )}
         {activeSection === 'calendar' && (
           <SprintPlaceholder sprint="Sprint 4" title="Calendário Semanal e Mensal (Seg–Dom)" />
