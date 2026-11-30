@@ -90,3 +90,30 @@
 .safe-pb {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+/* Impressão A4 minimalista em 1 página para Ata de Aula */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .ata-print-sheet,
+  .ata-print-sheet * {
+    visibility: visible;
+  }
+
+  .ata-print-sheet {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+}

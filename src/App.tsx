@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Loader2, Menu, Sparkles } from 'lucide-react';
+import { Loader2, Menu } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar, type DrawerSection } from './components/Sidebar';
@@ -12,6 +12,9 @@ import { TeachersView } from './components/TeachersView';
 import { CoursesView } from './components/CoursesView';
 import { StudentsView } from './components/StudentsView';
 import { BillingView } from './components/BillingView';
+import { CalendarView } from './components/CalendarView';
+import { AttendanceView } from './components/AttendanceView';
+import { DashboardView } from './components/DashboardView';
 
 interface ChatMessage {
   id: string;
@@ -38,16 +41,16 @@ const DRAWER_META: Record<
   },
   calendar: {
     title: 'Calendário de Aulas',
-    subtitle: 'Em desenvolvimento na Sprint 4 — Grade semanal e mensal (Seg–Dom)',
+    subtitle: 'Grade semanal e mensal (Seg–Dom) · turmas travadas e aulas particulares',
     expanded: true,
   },
   attendance: {
     title: 'Ata de Aula',
-    subtitle: 'Em desenvolvimento na Sprint 4 — Impressão A4 e registro de presenças',
+    subtitle: 'Impressão A4 em 1 página e lançamento de presenças (apenas alunos ativos)',
   },
   dashboard: {
     title: 'Dashboard Financeiro',
-    subtitle: 'Em desenvolvimento na Sprint 4 — Caixa Real HP vs Parceiros',
+    subtitle: 'Separação estrita entre Caixa Real HP (SSA + Aluguel) e Parceiros (ENEM + Particular)',
     expanded: true,
   },
   billing: {
@@ -63,20 +66,6 @@ const DRAWER_META: Record<
     subtitle: 'Edite seus dados pessoais, foto e senha de acesso',
   },
 };
-
-function SprintPlaceholder({ sprint, title }: { sprint: string; title: string }) {
-  return (
-    <div className="rounded-2xl border border-dashed border-[#cbd5e1] bg-[#f6f7f9]/70 p-8 text-center space-y-2">
-      <Sparkles className="h-7 w-7 text-[#eb5b29] mx-auto" />
-      <p className="text-sm font-bold text-[#012d63]">{title}</p>
-      <p className="text-xs text-[#5a6577] max-w-sm mx-auto">
-        Este módulo está planejado para a <strong>{sprint}</strong>. Na Sprint 1 você já pode usar{' '}
-        <strong>Professores</strong>, <strong>Matérias e Cursos</strong>,{' '}
-        <strong>Configurações</strong> e <strong>Perfil</strong> conectados ao banco real.
-      </p>
-    </div>
-  );
-}
 
 function AdmWorkspace() {
   const { session, loading } = useAuth();
@@ -183,15 +172,9 @@ function AdmWorkspace() {
         {activeSection === 'billing' && (
           <BillingView initialStudentId={billingStudentId} />
         )}
-        {activeSection === 'calendar' && (
-          <SprintPlaceholder sprint="Sprint 4" title="Calendário Semanal e Mensal (Seg–Dom)" />
-        )}
-        {activeSection === 'attendance' && (
-          <SprintPlaceholder sprint="Sprint 4" title="Ata de Aula & Registro de Presenças" />
-        )}
-        {activeSection === 'dashboard' && (
-          <SprintPlaceholder sprint="Sprint 4" title="Dashboard Financeiro Híbrido" />
-        )}
+        {activeSection === 'calendar' && <CalendarView />}
+        {activeSection === 'attendance' && <AttendanceView />}
+        {activeSection === 'dashboard' && <DashboardView />}
       </SlideDrawer>
     </div>
   );
