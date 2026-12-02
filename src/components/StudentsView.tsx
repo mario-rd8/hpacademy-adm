@@ -30,7 +30,20 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
   const [copiedFixedLink, setCopiedFixedLink] = useState(false);
 
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'pending' | 'all'>(
+    'active'
+  );
+
+  function getStudentPendencies(s: Student): string[] {
+    const missing: string[] = [];
+    if (!s.whatsapp) missing.push('WhatsApp do aluno');
+    if (!s.birth_date) missing.push('Nascimento');
+    if (!s.school_id) missing.push('Escola de origem');
+    if (!s.guardian_name) missing.push('Responsável financeiro');
+    if (!s.guardian_whatsapp) missing.push('WhatsApp resp.');
+    if (!s.guardian_cpf) missing.push('CPF resp.');
+    return missing;
+  }
 
   const [selectedStudentId, setSelectedStudentId] = useState<string | 'new' | null>(null);
   const [prefillLead, setPrefillLead] = useState<CrmPendingLead | null>(null);
@@ -118,6 +131,9 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
   const filteredStudents = students.filter((s) => {
     if (statusFilter === 'active' && !s.active) return false;
     if (statusFilter === 'inactive' && s.active) return false;
+    if (statusFilter === 'pending' && (!s.active || getStudentPendencies(s).length === 0)) {
+      return false;
+    }
     if (!q) return true;
     return (
       s.full_name.toLowerCase().includes(q) ||
@@ -221,10 +237,13 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
         {tab === 'students' && (
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'active' | 'inactive' | 'all')}
+            onChange={(e) =>
+              setStatusFilter(e.target.value as 'active' | 'inactive' | 'pending' | 'all')
+            }
             className="rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#012d63]"
           >
             <option value="active">Ativos</option>
+            <option value="pending">Pendências</option>
             <option value="inactive">Inativos</option>
             <option value="all">Todos</option>
           </select>
@@ -258,39 +277,52 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
             </p>
           </div>
         ) : (
-          <div className="space-y-2">
-            {filteredStudents.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setSelectedStudentId(s.id)}
-                className="w-full text-left rounded-2xl border border-[#e5e9f0] bg-white hover:border-[#012d63]/35 hover:shadow-xs p-3.5 transition-all flex items-center justify-between gap-3 cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-bold text-[#012d63] truncate">{s.full_name}</span>
-                    <span className="rounded-md bg-[#f6f7f9] border border-[#e5e9f0] px-1.5 py-0.5 text-[10px] font-bold text-[#5a6577]">
-                      #{s.registration_number}
-                    </span>
-                    {!s.active && (
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500 uppercase">
-                        Inativo
+          <div className="space-y-2 pb-10">
+            {filteredStudents.map((s) => {
+              const pendencies = getStudentPendencies(s);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSelectedStudentId(s.id)}
+                  className="w-full text-left rounded-2xl border border-[#e5e9f0] bg-white hover:border-[#012d63]/35 hover:shadow-xs p-3.5 transition-all flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-bold text-[#012d63] truncate">
+                        {s.full_name}
                       </span>
-                    )}
+                      <span className="rounded-md bg-[#f6f7f9] border border-[#e5e9f0] px-1.5 py-0.5 text-[10px] font-bold text-[#5a6577]">
+                        #{s.registration_number}
+                      </span>
+                      {pendencies.length > 0 && (
+                        <span
+                          title={`Campos pendentes: ${pendencies.join(', ')}`}
+                          className="rounded-md bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-800"
+                        >
+                          Pendência
+                        </span>
+                      )}
+                      {!s.active && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500 uppercase">
+                          Inativo
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#5a6577] truncate mt-0.5">
+                      {s.whatsapp ? formatPhoneMask(s.whatsapp) : 'Sem WhatsApp'}
+                      {s.guardian_name ? ` · Resp: ${s.guardian_name}` : ''}
+                    </p>
                   </div>
-                  <p className="text-xs text-[#5a6577] truncate mt-0.5">
-                    {s.whatsapp ? formatPhoneMask(s.whatsapp) : 'Sem WhatsApp'}
-                    {s.guardian_name ? ` · Resp: ${s.guardian_name}` : ''}
-                  </p>
-                </div>
 
-                <div className="text-right shrink-0">
-                  <span className="inline-block rounded-lg bg-[#012d63]/6 px-2 py-0.5 text-[10px] font-bold uppercase text-[#012d63]">
-                    {s.format}
-                  </span>
-                </div>
-              </button>
-            ))}
+                  <div className="text-right shrink-0">
+                    <span className="inline-block rounded-lg bg-[#012d63]/6 px-2 py-0.5 text-[10px] font-bold uppercase text-[#012d63]">
+                      {s.format}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )
       ) : tab === 'reservations' ? (

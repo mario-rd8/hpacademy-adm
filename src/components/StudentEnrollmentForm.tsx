@@ -6,11 +6,15 @@ import {
   Check,
   CheckCircle2,
   Edit3,
+  FileText,
   Loader2,
+  MessageCircle,
   Plus,
   Receipt,
   Save,
+  Send,
   User,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { admDb, supabase } from '../services/supabaseClient';
@@ -30,6 +34,7 @@ import type {
   School,
   Student,
   Subject,
+  Teacher,
 } from '../types/database.types';
 import {
   calculateSelectionPricing,
@@ -65,7 +70,7 @@ export function StudentEnrollmentForm({
   onSaved,
   onEmitBilling,
 }: StudentEnrollmentFormProps) {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
   const currentYear = new Date().getFullYear();
 
   const [loading, setLoading] = useState(true);
@@ -81,6 +86,16 @@ export function StudentEnrollmentForm({
   const [courseTeachers, setCourseTeachers] = useState<CourseTeacher[]>([]);
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [comboRules, setComboRules] = useState<ComboRule[]>([]);
+  const [teachers, setTeachers] = useState<Teacher[]>([]);
+  const [ssaContract, setSsaContract] = useState<{ path: string | null; name: string | null }>({
+    path: null,
+    name: null,
+  });
+
+  // WhatsApp photo + Envio de Contratos
+  const [fetchingWaPhoto, setFetchingWaPhoto] = useState(false);
+  const [contractModalOpen, setContractModalOpen] = useState(false);
+  const [sendingContracts, setSendingContracts] = useState(false);
 
   // Dados do aluno
   const [savedStudent, setSavedStudent] = useState<Student | null>(null);
@@ -115,8 +130,7 @@ export function StudentEnrollmentForm({
   });
   const [attendanceSummary, setAttendanceSummary] = useState({ present: 0, absent: 0 });
 
-  // Seleção de cursos/turmas (híbrido: ENEM + SSA + Particular)
-  const [selectedSsaSeries, setSelectedSsaSeries] = useState<Modality>('SSA_1');
+  // Seleção de cursos/turmas (híbrido: ENEM + SSA 1/2/3 + Particular)
   const [selections, setSelections] = useState<SelectedCourseInput[]>([]);
 
   // Financeiro (cards MAT + JAN..DEZ)
@@ -128,13 +142,15 @@ export function StudentEnrollmentForm({
   useEffect(() => {
     let mounted = true;
     async function loadCatalogs() {
-      const [schRes, subRes, crsRes, ctRes, clsRes, cmbRes] = await Promise.all([
+      const [schRes, subRes, crsRes, ctRes, clsRes, cmbRes, teaRes, cfgRes] = await Promise.all([
         admDb().from('schools').select('*').order('name'),
         admDb().from('subjects').select('*').eq('active', true).order('position'),
         admDb().from('courses').select('*').eq('active', true),
         admDb().from('course_teachers').select('course_id, teacher_id'),
         admDb().from('classes').select('*').eq('active', true).order('code'),
         admDb().from('combo_rules').select('*'),
+        admDb().from('teachers').select('*'),
+        admDb().from('settings').select('ssa_contract_path, ssa_contract_name').eq('id', true).maybeSingle(),
       ]);
       if (!mounted) return;
       setSchools((schRes.data ?? []) as School[]);
@@ -143,6 +159,13 @@ export function StudentEnrollmentForm({
       setCourseTeachers((ctRes.data ?? []) as CourseTeacher[]);
       setClasses((clsRes.data ?? []) as ClassItem[]);
       setComboRules((cmbRes.data ?? []) as ComboRule[]);
+      setTeachers((teaRes.data ?? []) as Teacher[]);
+      if (cfgRes.data) {
+        setSsaContract({
+          path: cfgRes.data.ssa_contract_path || null,
+          name: cfgRes.data.ssa_contract_name || null,
+        });
+      }
     }
     loadCatalogs();
     return () => {
@@ -200,10 +223,6 @@ export function StudentEnrollmentForm({
     const enrList = (enrRes.data ?? []) as Enrollment[];
     setEnrollments(enrList);
 
-    // Detecta série SSA já matriculada
-    const ssaEnr = enrList.find((e) => SSA_MODALITIES.includes(e.modality));
-    if (ssaEnr) setSelectedSsaSeries(ssaEnr.modality);
-
     setSelections(
       enrList.map((e) => ({
         courseId: e.course_id,
@@ -250,8 +269,6 @@ export function StudentEnrollmentForm({
         const rCourses = Array.isArray(prefillReservation.selected_courses)
           ? prefillReservation.selected_courses
           : [];
-        const ssaSel = rCourses.find((c) => SSA_MODALITIES.includes(c.modality));
-        if (ssaSel) setSelectedSsaSeries(ssaSel.modality);
 
         setSelections(
           rCourses.map((rc) => {
@@ -425,6 +442,131 @@ export function StudentEnrollmentForm({
     }
   }
 
+  async function handleFetchWhatsAppPhoto() {
+    if (!whatsapp.trim()) {
+      setFeedback({ type: 'err', text: 'Digite o WhatsApp do aluno antes de puxar a foto.' });
+      return;
+    }
+    setFetchingWaPhoto(true);
+    setFeedback(null);
+    try {
+      const resp = await fetch('/api/whatsapp/profile-pic', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session?.access_token || ''}`,
+        },
+        body: JSON.stringify({ phone: whatsapp }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.profilePictureUrl) {
+        throw new Error(data.error || 'Não foi possível obter a foto do WhatsApp.');
+      }
+      setAvatarUrl(data.profilePictureUrl);
+      setFeedback({ type: 'ok', text: 'Foto puxada do WhatsApp! Salve para manter.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao puxar foto do WhatsApp.',
+      });
+    } finally {
+      setFetchingWaPhoto(false);
+    }
+  }
+
+  // Lista de contratos PDF aplicáveis a este aluno (SSA único + 1 por professor de ENEM/Particular)
+  const applicableContracts = useMemo(() => {
+    const list: Array<{ key: string; title: string; storagePath: string | null; fileName: string | null }> = [];
+    const hasSsa = enrollments.some((e) => SSA_MODALITIES.includes(e.modality));
+    if (hasSsa) {
+      list.push({
+        key: 'SSA',
+        title: 'Contrato SSA (HP Academy)',
+        storagePath: ssaContract.path,
+        fileName: ssaContract.name,
+      });
+    }
+
+    const teacherMapLocal = new Map(teachers.map((t) => [t.id, t]));
+    const addedTeachers = new Set<string>();
+    for (const enr of enrollments) {
+      if (SSA_MODALITIES.includes(enr.modality)) continue;
+      const tId =
+        enr.teacher_id ||
+        courseTeachers.find((ct) => ct.course_id === enr.course_id)?.teacher_id ||
+        null;
+      if (!tId || addedTeachers.has(tId)) continue;
+      addedTeachers.add(tId);
+      const t = teacherMapLocal.get(tId);
+      if (t) {
+        list.push({
+          key: `teacher-${t.id}`,
+          title: `Contrato ENEM/Particular — Prof. ${t.full_name}`,
+          storagePath: t.contract_path,
+          fileName: t.contract_name,
+        });
+      }
+    }
+    return list;
+  }, [enrollments, ssaContract, teachers, courseTeachers]);
+
+  async function handleSendContracts() {
+    if (!savedStudent) return;
+    const readyContracts = applicableContracts.filter((c) => Boolean(c.storagePath));
+    if (readyContracts.length === 0) {
+      setFeedback({
+        type: 'err',
+        text: 'Nenhum contrato PDF anexado para as modalidades/professores deste aluno.',
+      });
+      setContractModalOpen(false);
+      return;
+    }
+
+    const recipientPhone = savedStudent.guardian_whatsapp || savedStudent.whatsapp || '';
+    if (!recipientPhone) {
+      setFeedback({ type: 'err', text: 'Cadastre o WhatsApp do responsável financeiro.' });
+      setContractModalOpen(false);
+      return;
+    }
+
+    setSendingContracts(true);
+    setFeedback(null);
+    try {
+      const resp = await fetch('/api/contracts/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session?.access_token || ''}`,
+        },
+        body: JSON.stringify({
+          studentId: savedStudent.id,
+          studentName: savedStudent.full_name,
+          recipientName: savedStudent.guardian_name || savedStudent.full_name,
+          recipientPhone,
+          contracts: readyContracts.map((c) => ({
+            title: c.title,
+            storagePath: c.storagePath,
+            fileName: c.fileName,
+          })),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || 'Erro ao enviar contratos no WhatsApp.');
+      setContractModalOpen(false);
+      setFeedback({
+        type: 'ok',
+        text: `${data.sentCount || readyContracts.length} contrato(s) PDF enviado(s) no WhatsApp do responsável!`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao enviar contratos.',
+      });
+    } finally {
+      setSendingContracts(false);
+    }
+  }
+
   async function handlePhotoUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -585,21 +727,15 @@ export function StudentEnrollmentForm({
     }
   }
 
-  // Atualizações rápidas na barra inferior (funcionam mesmo em modo leitura!)
-  async function handleQuickToggleHandout() {
-    const next = !receivedHandout;
-    setReceivedHandout(next);
-    if (savedStudent) {
-      await admDb().from('students').update({ received_handout: next }).eq('id', savedStudent.id);
-    }
+  // Nível Pedagógico e Apostila agora obedecem estritamente ao modo EDITAR
+  function handleLevelChange(val: string) {
+    if (!isEditing) return;
+    setPedagogicalLevel(val === '' ? '' : Number(val));
   }
 
-  async function handleQuickLevelChange(val: string) {
-    const num = val === '' ? null : Number(val);
-    setPedagogicalLevel(num ?? '');
-    if (savedStudent) {
-      await admDb().from('students').update({ pedagogical_level: num }).eq('id', savedStudent.id);
-    }
+  function handleToggleHandout() {
+    if (!isEditing) return;
+    setReceivedHandout((prev) => !prev);
   }
 
   async function handleToggleCardPaid(inst: Installment) {
@@ -653,7 +789,7 @@ export function StudentEnrollmentForm({
     'w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] disabled:bg-[#f6f7f9]/70 disabled:text-[#0f1f38] px-3 py-2 text-xs sm:text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none transition-colors';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-16">
       {/* Topo: Voltar + Matrícula ID + Ano Letivo + Ativo */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e5e9f0]">
         <div className="flex items-center gap-2.5">
@@ -698,7 +834,7 @@ export function StudentEnrollmentForm({
         </div>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-4">
+      <form id="student-enrollment-form" onSubmit={handleSave} className="space-y-4">
         {/* Foto + Dados Pessoais */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
           <div className="sm:col-span-3 flex flex-col items-center gap-1.5">
@@ -708,18 +844,30 @@ export function StudentEnrollmentForm({
               ) : (
                 <User className="h-8 w-8 text-[#012d63]/50" />
               )}
-              {uploadingPhoto && (
+              {(uploadingPhoto || fetchingWaPhoto) && (
                 <div className="absolute inset-0 bg-white/80 flex items-center justify-center">
                   <Loader2 className="h-5 w-5 animate-spin text-[#012d63]" />
                 </div>
               )}
             </div>
             {isEditing && (
-              <label className="inline-flex items-center gap-1 rounded-lg border border-[#e5e9f0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#012d63] hover:bg-[#f6f7f9] cursor-pointer">
-                <Camera className="h-3 w-3" />
-                Foto
-                <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
-              </label>
+              <div className="flex flex-wrap items-center justify-center gap-1">
+                <label className="inline-flex items-center gap-1 rounded-lg border border-[#e5e9f0] bg-white px-2 py-1 text-[10.5px] font-semibold text-[#012d63] hover:bg-[#f6f7f9] cursor-pointer">
+                  <Camera className="h-3 w-3" />
+                  Foto
+                  <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
+                </label>
+                <button
+                  type="button"
+                  disabled={fetchingWaPhoto || !whatsapp.trim()}
+                  onClick={handleFetchWhatsAppPhoto}
+                  title="Puxar foto de perfil do WhatsApp do aluno"
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 cursor-pointer"
+                >
+                  <MessageCircle className="h-3 w-3" />
+                  WhatsApp
+                </button>
+              </div>
             )}
           </div>
 
@@ -898,22 +1046,13 @@ export function StudentEnrollmentForm({
             })}
           </div>
 
-          {/* Linha SSA (com seletor SSA 1 / SSA 2 / SSA 3) */}
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="w-20 shrink-0">
-                <select
-                  disabled={!isEditing}
-                  value={selectedSsaSeries}
-                  onChange={(e) => setSelectedSsaSeries(e.target.value as Modality)}
-                  className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-1.5 py-1 text-[11px] font-bold text-[#eb5b29]"
-                >
-                  <option value="SSA_1">SSA 1</option>
-                  <option value="SSA_2">SSA 2</option>
-                  <option value="SSA_3">SSA 3</option>
-                </select>
-              </div>
-              {getOptionsForModality(selectedSsaSeries).map((opt) => {
+          {/* Linhas SSA 1, SSA 2 e SSA 3 (todas abertas, uma linha para cada, sem cortina) */}
+          {SSA_MODALITIES.map((ssaMod) => (
+            <div key={ssaMod} className="flex flex-wrap items-center gap-1.5">
+              <span className="w-20 text-[11px] font-bold text-[#eb5b29] shrink-0">
+                {ssaMod.replace('_', ' ')}
+              </span>
+              {getOptionsForModality(ssaMod).map((opt) => {
                 const selected = selections.some(
                   (s) => s.courseId === opt.courseId && s.classId === opt.classId
                 );
@@ -934,7 +1073,7 @@ export function StudentEnrollmentForm({
                 );
               })}
             </div>
-          </div>
+          ))}
 
           {/* Linha Particular */}
           <div className="flex flex-wrap items-center gap-1.5">
@@ -987,11 +1126,11 @@ export function StudentEnrollmentForm({
                           type="number"
                           min="0"
                           max="100"
-                          step="1"
+                          step="10"
                           disabled={!isEditing}
                           value={line.discountPct}
                           onChange={(e) => updateDiscount(line.courseId, Number(e.target.value))}
-                          className="w-14 rounded-lg border border-[#e5e9f0] bg-white px-2 py-0.5 text-center font-bold text-[#0f1f38]"
+                          className="w-16 rounded-lg border border-[#e5e9f0] bg-white px-2 py-0.5 text-center font-bold text-[#0f1f38]"
                         />
                         %
                       </label>
@@ -1097,6 +1236,55 @@ export function StudentEnrollmentForm({
           })}
         </div>
 
+        {/* Barra Pedagógica & Operacional (sujeita ao modo EDITAR) */}
+        <div className="pt-3 border-t border-[#e5e9f0] flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+          {savedStudent && (
+            <>
+              <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
+                Presença{' '}
+                <strong className="text-emerald-600 ml-1">{attendanceSummary.present}</strong>
+              </span>
+              <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
+                Ausências <strong className="text-red-600 ml-1">{attendanceSummary.absent}</strong>
+              </span>
+            </>
+          )}
+          <label className="inline-flex items-center gap-1 rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
+            Nível Pedagógico
+            <select
+              disabled={!isEditing}
+              value={pedagogicalLevel}
+              onChange={(e) => handleLevelChange(e.target.value)}
+              className="bg-transparent font-bold text-[#012d63] focus:outline-none disabled:cursor-default cursor-pointer"
+            >
+              <option value="">—</option>
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            disabled={!isEditing}
+            onClick={handleToggleHandout}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors ${
+              receivedHandout
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577]'
+            } ${isEditing ? 'cursor-pointer' : 'cursor-default opacity-90'}`}
+          >
+            Recebeu apostila
+            <span
+              className={`h-3 w-3 rounded-full border ${
+                receivedHandout ? 'bg-emerald-500 border-emerald-600' : 'bg-white border-slate-300'
+              }`}
+            />
+          </button>
+          <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
+            Avaliações <strong className="text-[#012d63] ml-1">{evalCount}</strong>
+          </span>
+        </div>
+
         {feedback && (
           <div
             className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
@@ -1109,77 +1297,7 @@ export function StudentEnrollmentForm({
             <span>{feedback.text}</span>
           </div>
         )}
-
-        {/* Botões EDITAR + SALVAR ALTERAÇÕES */}
-        <div className="flex items-center justify-end gap-2.5">
-          {savedStudent && !isEditing && (
-            <button
-              type="button"
-              onClick={() => setIsEditing(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#012d63] text-[#012d63] hover:bg-[#012d63] hover:text-white px-4 py-2.5 text-xs font-bold uppercase transition-colors cursor-pointer"
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-              Editar
-            </button>
-          )}
-          {isEditing && (
-            <button
-              type="submit"
-              disabled={saving}
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-6 py-2.5 text-xs font-bold uppercase shadow-md disabled:opacity-60 transition-all cursor-pointer"
-            >
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              Salvar Alterações
-            </button>
-          )}
-        </div>
       </form>
-
-      {/* Barra Inferior Compacta (Presença, Ausências, Nível Pedagógico, Apostila, Avaliações) */}
-      {savedStudent && (
-        <div className="pt-3 border-t border-[#e5e9f0] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-            <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
-              Presença <strong className="text-emerald-600 ml-1">{attendanceSummary.present}</strong>
-            </span>
-            <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
-              Ausências <strong className="text-red-600 ml-1">{attendanceSummary.absent}</strong>
-            </span>
-            <label className="inline-flex items-center gap-1 rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
-              Nível Pedagógico
-              <select
-                value={pedagogicalLevel}
-                onChange={(e) => handleQuickLevelChange(e.target.value)}
-                className="bg-transparent font-bold text-[#012d63] focus:outline-none cursor-pointer"
-              >
-                <option value="">—</option>
-                <option value="1">1</option>
-                <option value="2">2</option>
-                <option value="3">3</option>
-              </select>
-            </label>
-            <button
-              type="button"
-              onClick={handleQuickToggleHandout}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors cursor-pointer ${
-                receivedHandout
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                  : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577]'
-              }`}
-            >
-              Recebeu apostila
-              <span
-                className={`h-3 w-3 rounded-full border ${
-                  receivedHandout ? 'bg-emerald-500 border-emerald-600' : 'bg-white border-slate-300'
-                }`}
-              />
-            </button>
-            <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
-              Avaliações <strong className="text-[#012d63] ml-1">{evalCount}</strong>
-            </span>
-          </div>
-        </div>
-      )}
 
       {/* Acompanhamento Financeiro — 1 linha de 13 colunas (MAT + JAN..DEZ) */}
       {savedStudent && (ssaCards.length > 0 || partnerBlocks.length > 0) && (
@@ -1193,7 +1311,6 @@ export function StudentEnrollmentForm({
             </span>
           </div>
 
-          {/* Bloco Único SSA */}
           {ssaCards.length > 0 && (
             <InstallmentRow
               label="SSA"
@@ -1203,7 +1320,6 @@ export function StudentEnrollmentForm({
             />
           )}
 
-          {/* Blocos Independentes ENEM / Particular */}
           {partnerBlocks.map((block) => (
             <InstallmentRow
               key={block.id}
@@ -1213,19 +1329,143 @@ export function StudentEnrollmentForm({
               onToggle={handleToggleCardPaid}
             />
           ))}
+        </section>
+      )}
 
-          {/* Botão único EMITIR COBRANÇA no rodapé */}
-          <div className="pt-2 flex justify-center">
+      {/* Última Seção da Página: EDITAR / SALVAR + ENVIAR CONTRATO + EMITIR COBRANÇA */}
+      <div className="pt-4 border-t border-[#e5e9f0] flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {savedStudent && !isEditing && (
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#012d63] text-[#012d63] hover:bg-[#012d63] hover:text-white px-4 py-2.5 text-xs font-bold uppercase transition-colors cursor-pointer"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              Editar
+            </button>
+          )}
+          {isEditing && (
+            <button
+              type="submit"
+              form="student-enrollment-form"
+              disabled={saving}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-5 py-2.5 text-xs font-bold uppercase shadow-md disabled:opacity-60 transition-all cursor-pointer"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Salvar Alterações
+            </button>
+          )}
+        </div>
+
+        {savedStudent && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setContractModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white px-4 py-2.5 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Enviar Contrato
+            </button>
             <button
               type="button"
               onClick={() => onEmitBilling(savedStudent.id)}
-              className="inline-flex items-center gap-2 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-7 py-2.5 text-xs font-bold uppercase tracking-wide shadow-md shadow-[#eb5b29]/25 transition-all cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-5 py-2.5 text-xs font-bold uppercase tracking-wide shadow-md shadow-[#eb5b29]/25 transition-all cursor-pointer"
             >
-              <Receipt className="h-4 w-4" />
+              <Receipt className="h-3.5 w-3.5" />
               Emitir Cobrança
             </button>
           </div>
-        </section>
+        )}
+      </div>
+
+      {/* Modal de Confirmação: Enviar Contrato(s) PDF no WhatsApp do Responsável */}
+      {contractModalOpen && savedStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/45 backdrop-blur-[2px]">
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-[#e5e9f0] space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="h-9 w-9 rounded-xl bg-[#012d63]/10 text-[#012d63] flex items-center justify-center">
+                  <FileText className="h-5 w-5" />
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-[#012d63]">Enviar Contrato(s) PDF</h3>
+                  <p className="text-xs text-[#5a6577]">
+                    Para:{' '}
+                    <strong>{savedStudent.guardian_name || savedStudent.full_name}</strong> (
+                    {formatPhoneMask(savedStudent.guardian_whatsapp || savedStudent.whatsapp || '') ||
+                      'sem WhatsApp'}
+                    )
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setContractModalOpen(false)}
+                className="p-1.5 rounded-lg text-[#8a94a6] hover:bg-[#f6f7f9] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {applicableContracts.length === 0 ? (
+              <p className="text-xs text-[#5a6577] bg-[#f6f7f9] rounded-xl p-3">
+                Este aluno ainda não possui matérias ativas vinculadas para envio de contrato.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {applicableContracts.map((c) => (
+                  <div
+                    key={c.key}
+                    className="rounded-xl border border-[#e5e9f0] bg-[#f6f7f9]/60 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#0f1f38] truncate">{c.title}</p>
+                      <p className="text-[11px] text-[#5a6577] truncate">
+                        {c.fileName || 'PDF não anexado'}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                        c.storagePath
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {c.storagePath ? 'Pronto' : 'Sem PDF'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setContractModalOpen(false)}
+                className="rounded-xl px-4 py-2 text-xs font-semibold text-[#5a6577] hover:bg-[#f6f7f9] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  sendingContracts || applicableContracts.every((c) => !c.storagePath)
+                }
+                onClick={handleSendContracts}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+              >
+                {sendingContracts ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                Enviar no WhatsApp
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

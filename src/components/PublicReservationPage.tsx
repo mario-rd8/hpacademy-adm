@@ -440,10 +440,15 @@ export function PublicReservationPage({ token }: PublicReservationPageProps) {
               </div>
 
               {/* ENEM */}
-              <div className="space-y-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
-                  ENEM
-                </span>
+              <div className="rounded-2xl border border-[#012d63]/15 bg-[#012d63]/[0.03] p-3.5 space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center rounded-lg bg-[#012d63] px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-white">
+                    ENEM
+                  </span>
+                  <span className="text-[11px] font-medium text-[#5a6577]">
+                    Preparatório por matéria
+                  </span>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   {getOptionsForModality('ENEM').map((opt) => {
                     const selected = selections.some(
@@ -481,12 +486,12 @@ export function PublicReservationPage({ token }: PublicReservationPageProps) {
               </div>
 
               {/* SSA (com seletor SSA 1 / SSA 2 / SSA 3) */}
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#eb5b29]">
-                    SSA
+              <div className="rounded-2xl border border-[#eb5b29]/20 bg-[#eb5b29]/[0.03] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center rounded-lg bg-[#eb5b29] px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-white">
+                    SSA (UPE)
                   </span>
-                  <div className="inline-flex rounded-lg bg-[#f6f7f9] p-0.5 border border-[#e5e9f0]">
+                  <div className="inline-flex rounded-lg bg-white p-0.5 border border-[#e5e9f0]">
                     {(['SSA_1', 'SSA_2', 'SSA_3'] as Modality[]).map((mod) => (
                       <button
                         key={mod}
@@ -540,10 +545,15 @@ export function PublicReservationPage({ token }: PublicReservationPageProps) {
               </div>
 
               {/* Particular */}
-              <div className="space-y-1.5 pt-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
-                  Particular
-                </span>
+              <div className="rounded-2xl border border-[#0f1f38]/15 bg-[#f6f7f9]/80 p-3.5 space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center rounded-lg bg-[#0f1f38] px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-white">
+                    Particular
+                  </span>
+                  <span className="text-[11px] font-medium text-[#5a6577]">
+                    Aulas individuais sob demanda
+                  </span>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   {getOptionsForModality('PARTICULAR').map((opt) => {
                     const selected = selections.some((s) => s.course_id === opt.course_id);

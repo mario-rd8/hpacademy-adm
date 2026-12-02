@@ -1,18 +1,20 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  FileText,
   Landmark,
   Loader2,
   Plus,
   QrCode,
   Save,
   Search,
+  Upload,
   UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { admDb } from '../services/supabaseClient';
+import { admDb, supabase } from '../services/supabaseClient';
 import type { PixKeyType, Teacher, TeacherRentPayment } from '../types/database.types';
 import {
   formatCpfMask,
@@ -39,6 +41,8 @@ const EMPTY_TEACHER: Omit<Teacher, 'id' | 'created_at' | 'updated_at'> = {
   monthly_rent: 2200,
   rent_due_day: 10,
   ssa_payout_per_student: 100,
+  contract_path: null,
+  contract_name: null,
   active: true,
   notes: '',
 };
@@ -53,6 +57,7 @@ export function TeachersView() {
   const [selectedId, setSelectedId] = useState<string | 'new' | null>(null);
   const [form, setForm] = useState<Omit<Teacher, 'id' | 'created_at' | 'updated_at'>>(EMPTY_TEACHER);
   const [saving, setSaving] = useState(false);
+  const [uploadingContract, setUploadingContract] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Cards de Aluguel (JAN–DEZ)
@@ -120,11 +125,50 @@ export function TeachersView() {
       monthly_rent: Number(t.monthly_rent ?? 2200),
       rent_due_day: t.rent_due_day ?? 10,
       ssa_payout_per_student: Number(t.ssa_payout_per_student ?? 100),
+      contract_path: t.contract_path || null,
+      contract_name: t.contract_name || null,
       active: t.active,
       notes: t.notes || '',
     });
     setSelectedId(t.id);
     setFeedback(null);
+  }
+
+  async function handleUploadContract(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingContract(true);
+    setFeedback(null);
+    try {
+      const storagePath = `contracts/teachers/${selectedId || 'new'}-${Date.now()}.pdf`;
+      const { error: upErr } = await supabase.storage
+        .from('adm-media')
+        .upload(storagePath, file, { upsert: true, contentType: 'application/pdf' });
+      if (upErr) throw upErr;
+
+      setForm((prev) => ({
+        ...prev,
+        contract_path: storagePath,
+        contract_name: file.name,
+      }));
+
+      if (selectedId && selectedId !== 'new') {
+        await admDb()
+          .from('teachers')
+          .update({ contract_path: storagePath, contract_name: file.name })
+          .eq('id', selectedId);
+        await loadTeachers();
+      }
+      setFeedback({ type: 'ok', text: `Contrato "${file.name}" anexado ao professor!` });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao anexar contrato PDF.',
+      });
+    } finally {
+      setUploadingContract(false);
+      e.target.value = '';
+    }
   }
 
   async function handleSave(e: FormEvent) {
@@ -153,6 +197,8 @@ export function TeachersView() {
         monthly_rent: form.is_partner_owner ? 0 : Math.max(0, Number(form.monthly_rent) || 0),
         rent_due_day: Math.min(28, Math.max(1, Number(form.rent_due_day) || 10)),
         ssa_payout_per_student: Math.max(0, Number(form.ssa_payout_per_student) || 100),
+        contract_path: form.contract_path || null,
+        contract_name: form.contract_name || null,
         active: form.active,
         notes: form.notes?.trim() || null,
       };
@@ -557,6 +603,39 @@ export function TeachersView() {
               />
             </div>
           </div>
+        </div>
+
+        {/* Contrato PDF do Professor (ENEM / Particular) */}
+        <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+              <FileText className="h-4 w-4 text-[#eb5b29]" />
+              Contrato do Professor (PDF · ENEM / Particular)
+            </div>
+            <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors">
+              {uploadingContract ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" />
+              )}
+              {form.contract_path ? 'Substituir PDF' : 'Anexar PDF'}
+              <input
+                type="file"
+                accept="application/pdf"
+                className="hidden"
+                onChange={handleUploadContract}
+              />
+            </label>
+          </div>
+          <p className="text-xs text-[#5a6577]">
+            {form.contract_name ? (
+              <>
+                Contrato anexado: <strong className="text-[#012d63]">{form.contract_name}</strong>
+              </>
+            ) : (
+              'Nenhum contrato PDF anexado ainda.'
+            )}
+          </p>
         </div>
 
         {feedback && (

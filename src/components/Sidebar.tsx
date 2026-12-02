@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { supabase } from '../services/supabaseClient';
 import { EvaFlowBadge } from './EvaFlowBadge';
 
 export type DrawerSection =
@@ -52,6 +53,28 @@ export function Sidebar({
   const isCadastroActive =
     activeSection === 'students' || activeSection === 'teachers' || activeSection === 'courses';
   const [cadastrosOpen, setCadastrosOpen] = useState<boolean>(false);
+  const [avatarSrc, setAvatarSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    async function resolveAvatar() {
+      const raw = profile?.avatar_url;
+      if (!raw) {
+        setAvatarSrc(null);
+        return;
+      }
+      if (raw.startsWith('http')) {
+        setAvatarSrc(raw);
+        return;
+      }
+      const { data } = await supabase.storage.from('adm-media').createSignedUrl(raw, 3600);
+      if (active) setAvatarSrc(data?.signedUrl ?? null);
+    }
+    resolveAvatar();
+    return () => {
+      active = false;
+    };
+  }, [profile?.avatar_url]);
 
   function handleNav(section: DrawerSection) {
     onSelectSection(section);
@@ -256,8 +279,12 @@ export function Sidebar({
               activeSection === 'profile' ? 'bg-[#012d63]/8' : 'hover:bg-[#f6f7f9]'
             }`}
           >
-            <div className="h-8 w-8 rounded-full bg-[#012d63] text-white flex items-center justify-center font-bold text-[11px] shrink-0">
-              {displayName.slice(0, 2).toUpperCase()}
+            <div className="h-8 w-8 rounded-full bg-[#012d63] text-white flex items-center justify-center font-bold text-[11px] shrink-0 overflow-hidden border border-[#e5e9f0]">
+              {avatarSrc ? (
+                <img src={avatarSrc} alt={displayName} className="h-full w-full object-cover" />
+              ) : (
+                displayName.slice(0, 2).toUpperCase()
+              )}
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold text-[#0f1f38] truncate leading-tight">

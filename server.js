@@ -187,14 +187,14 @@ async function runOpenRouterAssistant({ userMessage, history = [], attachmentDat
     );
   }
 
-  const cfgResp = await supabaseRest('adm', 'settings?id=eq.true&select=openrouter_model');
-  const model =
-    (cfgResp.ok ? (await cfgResp.json())?.[0]?.openrouter_model : null) ||
-    'google/gemini-2.5-flash';
+  const cfgResp = await supabaseRest('adm', 'settings?id=eq.true&select=openrouter_model,agent_rules');
+  const cfgRow = cfgResp.ok ? (await cfgResp.json())?.[0] : null;
+  const model = cfgRow?.openrouter_model || 'google/gemini-2.5-flash';
+  const customAgentRules = (cfgRow?.agent_rules || '').trim();
 
   const systemPrompt = `Você é o Assistente Administrativo e Financeiro do HP Academy (módulo ADM).
 Responda SEMPRE em português do Brasil, de forma objetiva, clara e baseada EXCLUSIVAMENTE nos dados reais fornecidos em CONTEXTO_BD.
-
+${customAgentRules ? `\nREGRAS PERSONALIZADAS DO HP ACADEMY (SIGA RIGOROSAMENTE):\n${customAgentRules}\n` : ''}
 REGRAS DE SEGURANÇA INEGOCIÁVEIS:
 1. PROIBIDO deletar registros (DELETE), executar ações em massa ou alterar regras financeiras/combos. Se pedirem isso, recuse educadamente explicando a restrição de segurança.
 2. EXECUÇÃO DIRETA (pode retornar em direct_action se o usuário pedir explicitamente):
@@ -799,6 +799,238 @@ async function handleApi(req, res, pathname) {
     }
 
     return sendJson(res, 200, { ok: true, status: 'confirmed' });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Gestão de Usuários da Equipe (Telefone + Senha no Supabase Auth + crm.profiles)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/admin/users' && req.method === 'GET') {
+    const resp = await supabaseRest(
+      'crm',
+      'profiles?select=id,full_name,phone,email,role,avatar_url,created_at&order=full_name'
+    );
+    const list = resp.ok ? await resp.json() : [];
+    return sendJson(res, 200, { users: list });
+  }
+
+  if (pathname === '/api/admin/users' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const fullName = String(body.full_name || '').trim();
+    const cleanPhone = normalizeBrPhone(body.phone);
+    const password = String(body.password || '').trim();
+    const role = String(body.role || 'atendente').trim() || 'atendente';
+    const contactEmail = String(body.email || '').trim() || null;
+
+    if (!fullName || cleanPhone.length < 12 || password.length < 6) {
+      return sendJson(res, 400, {
+        error: 'Informe nome completo, telefone válido com DDD e senha com no mínimo 6 caracteres.',
+      });
+    }
+
+    const virtualEmail = `${cleanPhone}@hpacademy.crm`;
+    const authResp = await fetch(`${SUPABASE_URL}/auth/v1/admin/users`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: virtualEmail,
+        password,
+        email_confirm: true,
+        user_metadata: { full_name: fullName, phone: cleanPhone, role },
+      }),
+    });
+
+    const authData = await authResp.json();
+    if (!authResp.ok || !authData?.id) {
+      return sendJson(res, 400, {
+        error: authData?.msg || authData?.message || 'Não foi possível criar o usuário (telefone já cadastrado?).',
+      });
+    }
+
+    const profResp = await supabaseRest('crm', 'profiles?on_conflict=id', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      body: [
+        {
+          id: authData.id,
+          full_name: fullName,
+          phone: cleanPhone,
+          email: contactEmail,
+          role,
+        },
+      ],
+    });
+    if (!profResp.ok) {
+      const detail = await profResp.text();
+      return sendJson(res, 500, { error: `Usuário criado no Auth, mas falhou ao gravar perfil: ${detail}` });
+    }
+    const createdProfile = (await profResp.json())?.[0];
+    return sendJson(res, 200, { ok: true, user: createdProfile });
+  }
+
+  if (pathname.startsWith('/api/admin/users/') && req.method === 'DELETE') {
+    const targetId = pathname.slice('/api/admin/users/'.length).trim();
+    if (!targetId || targetId === user.id) {
+      return sendJson(res, 400, { error: 'Não é possível excluir o próprio usuário logado.' });
+    }
+    const delResp = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(targetId)}`, {
+      method: 'DELETE',
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+      },
+    });
+    if (!delResp.ok) {
+      return sendJson(res, 502, { error: 'Falha ao excluir usuário no Supabase Auth.' });
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Puxar foto de perfil do WhatsApp via Evolution API
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/whatsapp/profile-pic' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const cleanPhone = normalizeBrPhone(body.phone);
+    if (cleanPhone.length < 12) {
+      return sendJson(res, 400, { error: 'Informe um número de WhatsApp válido com DDD.' });
+    }
+    const instanceName = await resolveClientWhatsAppInstance();
+    if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY || !instanceName) {
+      return sendJson(res, 503, { error: 'Evolution API ou instância WhatsApp não configurada.' });
+    }
+    const evoResp = await fetch(
+      `${EVOLUTION_API_URL}/chat/fetchProfilePictureUrl/${encodeURIComponent(instanceName)}`,
+      {
+        method: 'POST',
+        headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ number: cleanPhone }),
+      }
+    );
+    const evoData = await evoResp.json().catch(() => ({}));
+    const picUrl = evoData?.profilePictureUrl || evoData?.picture || evoData?.url || null;
+    if (!evoResp.ok || !picUrl) {
+      return sendJson(res, 404, {
+        error: 'Foto do WhatsApp indisponível (privacidade do contato ou número sem foto).',
+      });
+    }
+    return sendJson(res, 200, { ok: true, profilePictureUrl: picUrl });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Enviar Contratos PDF via WhatsApp (SSA único e/ou ENEM por professor)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/contracts/send' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const { recipientPhone, recipientName, studentName, contracts } = body;
+    const cleanPhone = normalizeBrPhone(recipientPhone);
+    if (cleanPhone.length < 12) {
+      return sendJson(res, 400, { error: 'WhatsApp do responsável financeiro inválido ou não cadastrado.' });
+    }
+    if (!Array.isArray(contracts) || contracts.length === 0) {
+      return sendJson(res, 400, { error: 'Nenhum contrato PDF disponível para envio.' });
+    }
+
+    const instanceName = await resolveClientWhatsAppInstance();
+    if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY || !instanceName) {
+      return sendJson(res, 503, { error: 'Evolution API ou instância WhatsApp não configurada.' });
+    }
+
+    let sentCount = 0;
+    for (const c of contracts) {
+      const storagePath = String(c.storagePath || '').replace(/^\/+/, '');
+      if (!storagePath) continue;
+
+      const fileResp = await fetch(
+        `${SUPABASE_URL}/storage/v1/object/adm-media/${storagePath.split('/').map(encodeURIComponent).join('/')}`,
+        {
+          headers: {
+            apikey: SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+          },
+        }
+      );
+      if (!fileResp.ok) {
+        return sendJson(res, 502, { error: `Não foi possível ler o arquivo de contrato "${c.title}".` });
+      }
+      const arrayBuf = await fileResp.arrayBuffer();
+      const base64Pdf = Buffer.from(arrayBuf).toString('base64');
+
+      const caption = `Olá ${recipientName || 'responsável'}! Segue o contrato de *${c.title}* referente à matrícula de *${studentName || 'seu(sua) filho(a)'}* na HP Academy.`;
+      const evoResp = await fetch(
+        `${EVOLUTION_API_URL}/message/sendMedia/${encodeURIComponent(instanceName)}`,
+        {
+          method: 'POST',
+          headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            number: cleanPhone,
+            mediatype: 'document',
+            mimetype: 'application/pdf',
+            caption,
+            media: base64Pdf,
+            fileName: c.fileName || `${c.title}.pdf`,
+          }),
+        }
+      );
+      if (!evoResp.ok) {
+        const detail = await evoResp.text();
+        return sendJson(res, 502, { error: `Falha ao enviar contrato "${c.title}": ${detail}` });
+      }
+      sentCount += 1;
+    }
+
+    return sendJson(res, 200, { ok: true, sentCount });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Notificar Responsáveis sobre Ausência na Ata de Aula
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/attendance/notify-absences' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const { className, sessionDate, recipients } = body;
+    if (!Array.isArray(recipients) || recipients.length === 0) {
+      return sendJson(res, 400, { error: 'Nenhum responsável selecionado para aviso.' });
+    }
+
+    const instanceName = await resolveClientWhatsAppInstance();
+    if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY || !instanceName) {
+      return sendJson(res, 503, { error: 'Evolution API ou instância WhatsApp não configurada.' });
+    }
+
+    const formattedDate = sessionDate
+      ? new Date(`${sessionDate}T12:00:00`).toLocaleDateString('pt-BR')
+      : new Date().toLocaleDateString('pt-BR');
+
+    let sentCount = 0;
+    const errors = [];
+
+    for (const r of recipients) {
+      const cleanPhone = normalizeBrPhone(r.phone);
+      if (cleanPhone.length < 12) {
+        errors.push(`${r.studentName}: sem WhatsApp do responsável`);
+        continue;
+      }
+      const text = `Olá ${r.guardianName || 'responsável'}, tudo bem? Passando para informar que o(a) aluno(a) *${r.studentName}* não compareceu à aula da turma *${className || 'HP Academy'}* hoje (${formattedDate}). Caso precise de qualquer apoio ou queira nos passar alguma informação, estamos à disposição! — Equipe HP Academy`;
+
+      const evoResp = await fetch(
+        `${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`,
+        {
+          method: 'POST',
+          headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ number: cleanPhone, text }),
+        }
+      );
+      if (evoResp.ok) {
+        sentCount += 1;
+      } else {
+        errors.push(`${r.studentName}: falha no disparo`);
+      }
+    }
+
+    return sendJson(res, 200, { ok: true, sentCount, errors });
   }
 
   if (pathname === '/api/settings/secrets' && req.method === 'GET') {

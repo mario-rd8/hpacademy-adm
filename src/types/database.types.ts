@@ -58,6 +58,8 @@ export interface Teacher {
   monthly_rent: number;
   rent_due_day: number;
   ssa_payout_per_student: number;
+  contract_path: string | null;
+  contract_name: string | null;
   active: boolean;
   notes: string | null;
   created_at: string;
@@ -261,6 +263,9 @@ export interface AdmSettings {
   whatsapp_team_phone: string;
   whatsapp_team_status: 'connected' | 'disconnected' | 'connecting';
   openrouter_model: string;
+  agent_rules: string;
+  ssa_contract_path: string | null;
+  ssa_contract_name: string | null;
   asaas_environment: 'sandbox' | 'production';
   feedback_whatsapp: string;
   pix_charge_template: string;

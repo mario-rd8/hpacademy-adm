@@ -1,6 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  BookText,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  FileText,
   KeyRound,
   Loader2,
   MessageCircle,
@@ -8,15 +12,20 @@ import {
   ShieldCheck,
   Sparkles,
   Table2,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { admDb, crmDb } from '../services/supabaseClient';
+import { admDb, crmDb, supabase } from '../services/supabaseClient';
 import type {
   AdmSettings,
   ComboRule,
   CrmWhatsAppSettings,
   ModalityGroup,
   Subject,
+  UserProfile,
 } from '../types/database.types';
 import { formatPhoneMask, normalizePhoneToDb } from '../utils/format';
 
@@ -28,6 +37,9 @@ const DEFAULT_SETTINGS: AdmSettings = {
   whatsapp_team_phone: '',
   whatsapp_team_status: 'disconnected',
   openrouter_model: 'google/gemini-2.5-flash',
+  agent_rules: '',
+  ssa_contract_path: null,
+  ssa_contract_name: null,
   asaas_environment: 'sandbox',
   feedback_whatsapp: '',
   pix_charge_template:
@@ -36,7 +48,7 @@ const DEFAULT_SETTINGS: AdmSettings = {
 };
 
 export function SettingsView() {
-  const { session } = useAuth();
+  const { session, user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -46,6 +58,21 @@ export function SettingsView() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [comboMap, setComboMap] = useState<Record<string, string>>({});
   const [activeComboTab, setActiveComboTab] = useState<ModalityGroup>('SSA');
+
+  // Upload Contrato SSA (PDF único)
+  const [uploadingSsaContract, setUploadingSsaContract] = useState(false);
+
+  // Gestão de Usuários da Equipe (Telefone + Senha)
+  const [teamUsers, setTeamUsers] = useState<UserProfile[]>([]);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserPhone, setNewUserPhone] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [newUserRole, setNewUserRole] = useState('atendente');
+  const [showNewUserPw, setShowNewUserPw] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [userFeedback, setUserFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
 
   // Segredos (enviados apenas para /api/settings/secrets — nunca lidos do banco no browser)
   const [openRouterKey, setOpenRouterKey] = useState('');
@@ -91,12 +118,21 @@ export function SettingsView() {
         setComboMap(nextMap);
 
         try {
-          const resp = await fetch('/api/settings/secrets', {
-            headers: { Authorization: `Bearer ${session?.access_token || ''}` },
-          });
-          if (resp.ok) {
-            const st = await resp.json();
+          const [secResp, usrResp] = await Promise.all([
+            fetch('/api/settings/secrets', {
+              headers: { Authorization: `Bearer ${session?.access_token || ''}` },
+            }),
+            fetch('/api/admin/users', {
+              headers: { Authorization: `Bearer ${session?.access_token || ''}` },
+            }),
+          ]);
+          if (secResp.ok) {
+            const st = await secResp.json();
             if (active) setSecretsStatus(st);
+          }
+          if (usrResp.ok) {
+            const uData = await usrResp.json();
+            if (active) setTeamUsers((uData.users ?? []) as UserProfile[]);
           }
         } catch {
           // ok em modo vite-only
@@ -130,6 +166,106 @@ export function SettingsView() {
     }));
   }
 
+  async function handleUploadSsaContract(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingSsaContract(true);
+    setFeedback(null);
+    try {
+      const storagePath = `contracts/ssa/contrato-ssa-${Date.now()}.pdf`;
+      const { error: upErr } = await supabase.storage
+        .from('adm-media')
+        .upload(storagePath, file, { upsert: true, contentType: 'application/pdf' });
+      if (upErr) throw upErr;
+
+      const { error: dbErr } = await admDb()
+        .from('settings')
+        .upsert(
+          {
+            id: true,
+            ssa_contract_path: storagePath,
+            ssa_contract_name: file.name,
+          },
+          { onConflict: 'id' }
+        );
+      if (dbErr) throw dbErr;
+
+      setSettings((prev) => ({
+        ...prev,
+        ssa_contract_path: storagePath,
+        ssa_contract_name: file.name,
+      }));
+      setFeedback({ type: 'ok', text: `Contrato SSA "${file.name}" anexado com sucesso!` });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao enviar contrato SSA.',
+      });
+    } finally {
+      setUploadingSsaContract(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleCreateUser() {
+    if (!newUserName.trim() || !newUserPhone.trim() || !newUserPassword.trim()) return;
+    setCreatingUser(true);
+    setUserFeedback(null);
+    try {
+      const resp = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session?.access_token || ''}`,
+        },
+        body: JSON.stringify({
+          full_name: newUserName.trim(),
+          phone: newUserPhone,
+          password: newUserPassword,
+          role: newUserRole,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || 'Erro ao cadastrar usuário.');
+
+      if (data.user) {
+        setTeamUsers((prev) =>
+          [...prev, data.user as UserProfile].sort((a, b) => a.full_name.localeCompare(b.full_name))
+        );
+      }
+      setNewUserName('');
+      setNewUserPhone('');
+      setNewUserPassword('');
+      setUserFeedback({
+        type: 'ok',
+        text: 'Usuário cadastrado! Já pode acessar o ADM e o CRM com telefone e senha.',
+      });
+    } catch (err) {
+      setUserFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao criar usuário.',
+      });
+    } finally {
+      setCreatingUser(false);
+    }
+  }
+
+  async function handleDeleteUser(targetId: string, targetName: string) {
+    if (!window.confirm(`Remover o acesso de "${targetName}"?`)) return;
+    setUserFeedback(null);
+    const resp = await fetch(`/api/admin/users/${encodeURIComponent(targetId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${session?.access_token || ''}` },
+    });
+    if (resp.ok) {
+      setTeamUsers((prev) => prev.filter((u) => u.id !== targetId));
+      setUserFeedback({ type: 'ok', text: `Usuário "${targetName}" removido.` });
+    } else {
+      const data = await resp.json().catch(() => ({}));
+      setUserFeedback({ type: 'err', text: data.error || 'Não foi possível remover o usuário.' });
+    }
+  }
+
   async function handleSaveAll(e: FormEvent) {
     e.preventDefault();
     if (!settings) return;
@@ -148,6 +284,7 @@ export function SettingsView() {
             whatsapp_team_instance: settings.whatsapp_team_instance || '',
             whatsapp_team_phone: normalizePhoneToDb(settings.whatsapp_team_phone || ''),
             openrouter_model: settings.openrouter_model || 'google/gemini-2.5-flash',
+            agent_rules: settings.agent_rules || '',
             asaas_environment: settings.asaas_environment || 'sandbox',
             feedback_whatsapp: normalizePhoneToDb(settings.feedback_whatsapp || ''),
             pix_charge_template: settings.pix_charge_template,
@@ -272,6 +409,55 @@ export function SettingsView() {
             />
           </div>
         </div>
+
+        {/* Regras personalizadas do Agente IA */}
+        <div className="pt-2 border-t border-[#e5e9f0]">
+          <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#012d63] mb-1">
+            <BookText className="h-3.5 w-3.5 text-[#eb5b29]" />
+            Regras do Agente (Prompt / Políticas internas)
+          </label>
+          <textarea
+            rows={4}
+            value={settings.agent_rules || ''}
+            onChange={(e) => setSettings({ ...settings, agent_rules: e.target.value })}
+            placeholder="Ex: Sempre responda de forma cordial e direta; lembre a equipe de conferir o CPF antes de emitir boleto; nunca informar valores de aluguel dos professores..."
+            className="w-full rounded-xl border border-[#e5e9f0] bg-white p-3 text-xs sm:text-sm text-[#0f1f38] placeholder:text-[#8a94a6] focus:border-[#012d63] focus:outline-none"
+          />
+        </div>
+      </section>
+
+      {/* 1.5 Contrato Padrão SSA (PDF único) */}
+      <section className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+            <FileText className="h-4 w-4 text-[#eb5b29]" />
+            Contrato Padrão SSA (PDF Único)
+          </div>
+          <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors">
+            {uploadingSsaContract ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Upload className="h-3.5 w-3.5" />
+            )}
+            {settings.ssa_contract_path ? 'Substituir PDF' : 'Anexar PDF'}
+            <input
+              type="file"
+              accept="application/pdf"
+              className="hidden"
+              onChange={handleUploadSsaContract}
+            />
+          </label>
+        </div>
+        <p className="text-xs text-[#5a6577]">
+          {settings.ssa_contract_name ? (
+            <>
+              Arquivo ativo: <strong className="text-[#012d63]">{settings.ssa_contract_name}</strong>{' '}
+              (enviado automaticamente ao clicar em <em>Enviar Contrato</em> para alunos SSA).
+            </>
+          ) : (
+            'Nenhum contrato PDF do SSA anexado ainda. Os contratos de ENEM/Particular ficam no cadastro de cada professor.'
+          )}
+        </p>
       </section>
 
       {/* 2. Evolution API — Duas instâncias */}
@@ -517,6 +703,108 @@ export function SettingsView() {
         {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
         Salvar Configurações
       </button>
+
+      {/* 5. Gestão de Usuários da Equipe (Telefone + Senha — compartilhado com o CRM) */}
+      <section className="pt-4 border-t border-[#e5e9f0] space-y-3 pb-10">
+        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+          <Users className="h-4 w-4 text-[#eb5b29]" />
+          Usuários da Equipe (Acesso ADM & CRM)
+        </div>
+
+        <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <input
+              type="text"
+              value={newUserName}
+              onChange={(e) => setNewUserName(e.target.value)}
+              placeholder="Nome completo"
+              className="rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38]"
+            />
+            <input
+              type="tel"
+              value={newUserPhone}
+              onChange={(e) => setNewUserPhone(formatPhoneMask(e.target.value))}
+              placeholder="Telefone / WhatsApp (81) 99999-9999"
+              className="rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38]"
+            />
+            <div className="relative">
+              <input
+                type={showNewUserPw ? 'text' : 'password'}
+                value={newUserPassword}
+                onChange={(e) => setNewUserPassword(e.target.value)}
+                placeholder="Senha inicial (mín. 6 caracteres)"
+                className="w-full rounded-xl border border-[#e5e9f0] bg-white pl-3 pr-9 py-2 text-sm text-[#0f1f38]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowNewUserPw((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+              >
+                {showNewUserPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <select
+                value={newUserRole}
+                onChange={(e) => setNewUserRole(e.target.value)}
+                className="flex-1 rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-xs font-bold text-[#012d63]"
+              >
+                <option value="atendente">Atendente</option>
+                <option value="admin">Admin</option>
+              </select>
+              <button
+                type="button"
+                disabled={creatingUser || !newUserName.trim() || !newUserPhone.trim() || !newUserPassword.trim()}
+                onClick={handleCreateUser}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white px-4 py-2 text-xs font-bold cursor-pointer shrink-0"
+              >
+                {creatingUser ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
+                Cadastrar
+              </button>
+            </div>
+          </div>
+
+          {userFeedback && (
+            <div
+              className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                userFeedback.type === 'ok'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-red-50 text-red-700 border border-red-200'
+              }`}
+            >
+              {userFeedback.text}
+            </div>
+          )}
+
+          {teamUsers.length > 0 && (
+            <div className="divide-y divide-[#e5e9f0] rounded-xl bg-white border border-[#e5e9f0] overflow-hidden">
+              {teamUsers.map((u) => (
+                <div key={u.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#0f1f38] truncate">
+                      {u.full_name}{' '}
+                      <span className="ml-1 rounded-full bg-[#012d63]/8 px-2 py-0.5 text-[10px] uppercase text-[#012d63]">
+                        {u.role}
+                      </span>
+                    </p>
+                    <p className="text-[#5a6577]">{formatPhoneMask(u.phone)}</p>
+                  </div>
+                  {u.id !== user?.id && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteUser(u.id, u.full_name)}
+                      title="Remover usuário"
+                      className="p-1.5 rounded-lg text-[#8a94a6] hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
     </form>
   );
 }
