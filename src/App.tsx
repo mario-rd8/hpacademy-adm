@@ -19,6 +19,7 @@ import { BillingView } from './components/BillingView';
 import { CalendarView } from './components/CalendarView';
 import { AttendanceView } from './components/AttendanceView';
 import { DashboardView } from './components/DashboardView';
+import { PublicReservationPage } from './components/PublicReservationPage';
 
 const DRAWER_META: Record<
   Exclude<DrawerSection, null>,
@@ -289,7 +290,23 @@ function AdmWorkspace() {
   );
 }
 
+function getPublicReservationRoute(): { isPublic: boolean; token: string | null } {
+  if (typeof window === 'undefined') return { isPublic: false, token: null };
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/reserva') return { isPublic: true, token: null };
+  if (path.startsWith('/reserva/')) {
+    const token = decodeURIComponent(path.slice('/reserva/'.length).split('/')[0] || '');
+    return { isPublic: true, token: token || null };
+  }
+  return { isPublic: false, token: null };
+}
+
 export function App() {
+  const publicRoute = getPublicReservationRoute();
+  if (publicRoute.isPublic) {
+    return <PublicReservationPage token={publicRoute.token} />;
+  }
+
   return (
     <AuthProvider>
       <AdmWorkspace />

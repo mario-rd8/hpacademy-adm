@@ -26,6 +26,7 @@ import type {
   Installment,
   Modality,
   PedagogicalEvaluation,
+  Reservation,
   School,
   Student,
   Subject,
@@ -47,6 +48,7 @@ import {
 interface StudentEnrollmentFormProps {
   studentId: string | 'new';
   prefillLead?: CrmPendingLead | null;
+  prefillReservation?: Reservation | null;
   onBack: () => void;
   onSaved: (studentId: string) => void;
   onEmitBilling: (studentId: string) => void;
@@ -58,6 +60,7 @@ const SSA_MODALITIES: Modality[] = ['SSA_1', 'SSA_2', 'SSA_3'];
 export function StudentEnrollmentForm({
   studentId,
   prefillLead,
+  prefillReservation,
   onBack,
   onSaved,
   onEmitBilling,
@@ -232,10 +235,48 @@ export function StudentEnrollmentForm({
     if (studentId === 'new') {
       setSavedStudent(null);
       setIsEditing(true);
-      setFullName(prefillLead?.name || '');
-      setWhatsapp(formatPhoneMask(prefillLead?.phone || ''));
-      setAvatarUrl(prefillLead?.avatar_url || null);
-      setSelections([]);
+      if (prefillReservation) {
+        setFullName(prefillReservation.student_name || '');
+        setWhatsapp(formatPhoneMask(prefillReservation.student_whatsapp || ''));
+        setBirthDate(prefillReservation.birth_date || '');
+        setGuardianName(prefillReservation.guardian_name || '');
+        setGuardianWhatsapp(formatPhoneMask(prefillReservation.guardian_whatsapp || ''));
+        setGuardianCpf(formatCpfMask(prefillReservation.guardian_cpf || ''));
+        setGuardianEmail(prefillReservation.guardian_email || '');
+        setDueDay(prefillReservation.due_day || 10);
+        setNotes(prefillReservation.notes || '');
+        setAvatarUrl(null);
+
+        const rCourses = Array.isArray(prefillReservation.selected_courses)
+          ? prefillReservation.selected_courses
+          : [];
+        const ssaSel = rCourses.find((c) => SSA_MODALITIES.includes(c.modality));
+        if (ssaSel) setSelectedSsaSeries(ssaSel.modality);
+
+        setSelections(
+          rCourses.map((rc) => {
+            const cls = rc.class_id ? classes.find((cl) => cl.id === rc.class_id) : null;
+            const crs = courses.find((c) => c.id === rc.course_id);
+            const fallbackTeacher =
+              cls?.teacher_id ||
+              crs?.payout_recipient_teacher_id ||
+              courseTeachers.find((ct) => ct.course_id === rc.course_id)?.teacher_id ||
+              null;
+            return {
+              courseId: rc.course_id,
+              classId: rc.class_id,
+              teacherId: fallbackTeacher,
+              modality: rc.modality,
+              discountPct: 0,
+            };
+          })
+        );
+      } else {
+        setFullName(prefillLead?.name || '');
+        setWhatsapp(formatPhoneMask(prefillLead?.phone || ''));
+        setAvatarUrl(prefillLead?.avatar_url || null);
+        setSelections([]);
+      }
       setEnrollments([]);
       setInstallments([]);
       setEvaluations({ AV1: false, AV2: false, AV3: false });
@@ -245,7 +286,7 @@ export function StudentEnrollmentForm({
     }
     setIsEditing(false);
     loadStudentData(studentId, academicYear);
-  }, [studentId, academicYear, prefillLead]);
+  }, [studentId, academicYear, prefillLead, prefillReservation, classes, courses, courseTeachers]);
 
   // Preview de avatar (URL externa do WhatsApp ou bucket privado adm-media)
   useEffect(() => {
@@ -412,7 +453,7 @@ export function StudentEnrollmentForm({
 
     try {
       const studentPayload = {
-        lead_id: savedStudent?.lead_id ?? prefillLead?.id ?? null,
+        lead_id: savedStudent?.lead_id ?? prefillReservation?.lead_id ?? prefillLead?.id ?? null,
         full_name: fullName.trim(),
         whatsapp: whatsapp ? normalizePhoneToDb(whatsapp) : null,
         birth_date: birthDate || null,
@@ -517,6 +558,18 @@ export function StudentEnrollmentForm({
         activeEnrollments: (freshEnrs ?? []) as Enrollment[],
         courses,
       });
+
+      // Se veio de uma Reserva Remota, marca a reserva como convertida
+      if (prefillReservation) {
+        await admDb()
+          .from('reservations')
+          .update({
+            status: 'convertida',
+            converted_student_id: targetStudentId!,
+            converted_at: new Date().toISOString(),
+          })
+          .eq('id', prefillReservation.id);
+      }
 
       await loadStudentData(targetStudentId!, academicYear);
       setIsEditing(false); // Após salvo, entra em modo leitura!

@@ -307,6 +307,257 @@ async function handleAsaasWebhook(req, res) {
   return sendJson(res, 200, { received: true });
 }
 
+function isValidCpf(raw) {
+  const cpf = String(raw || '').replace(/\D/g, '');
+  if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += Number(cpf[i]) * (10 - i);
+  let d1 = (sum * 10) % 11;
+  if (d1 === 10) d1 = 0;
+  if (d1 !== Number(cpf[9])) return false;
+  sum = 0;
+  for (let i = 0; i < 10; i++) sum += Number(cpf[i]) * (11 - i);
+  let d2 = (sum * 10) % 11;
+  if (d2 === 10) d2 = 0;
+  return d2 === Number(cpf[10]);
+}
+
+function normalizeNameForDedupe(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function normalizeBrPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+  return digits;
+}
+
+async function handlePublicReservationCatalog(_req, res) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    return sendJson(res, 503, { error: 'Serviço temporariamente indisponível.' });
+  }
+  const [subRes, crsRes, clsRes, schRes] = await Promise.all([
+    supabaseRest('adm', 'subjects?select=id,code,name,color,position&active=eq.true&order=position'),
+    supabaseRest('adm', 'courses?select=id,subject_id,modality&active=eq.true'),
+    supabaseRest('adm', 'classes?select=id,course_id,code,name,format&active=eq.true&order=code'),
+    supabaseRest('adm', 'class_schedules?select=class_id,day_of_week,start_time,end_time&order=day_of_week,start_time'),
+  ]);
+
+  return sendJson(res, 200, {
+    subjects: subRes.ok ? await subRes.json() : [],
+    courses: crsRes.ok ? await crsRes.json() : [],
+    classes: clsRes.ok ? await clsRes.json() : [],
+    schedules: schRes.ok ? await schRes.json() : [],
+  });
+}
+
+async function handlePublicReservationToken(token, res) {
+  const cleanToken = String(token || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanToken) {
+    return sendJson(res, 404, { notFound: true, error: 'Link de reserva inválido.' });
+  }
+
+  const resp = await supabaseRest(
+    'adm',
+    `reservations?token=eq.${encodeURIComponent(cleanToken)}&select=id,status,prefill_name,prefill_phone,student_name,submitted_at`
+  );
+  const row = resp.ok ? (await resp.json())?.[0] : null;
+  if (!row) {
+    return sendJson(res, 404, { notFound: true, error: 'Link de reserva não encontrado.' });
+  }
+
+  if (row.status !== 'link_gerado') {
+    return sendJson(res, 200, {
+      alreadySubmitted: true,
+      studentName: row.student_name || row.prefill_name || '',
+      submittedAt: row.submitted_at,
+    });
+  }
+
+  return sendJson(res, 200, {
+    alreadySubmitted: false,
+    prefill: {
+      name: row.prefill_name || '',
+      phone: row.prefill_phone || '',
+    },
+  });
+}
+
+async function handlePublicReservationSubmit(req, res) {
+  const body = await readJsonBody(req);
+  const token = typeof body.token === 'string' && body.token.trim() ? body.token.trim() : null;
+  const studentName = String(body.student_name || '').trim();
+  const studentWhatsapp = normalizeBrPhone(body.student_whatsapp);
+  const birthDate = body.birth_date ? String(body.birth_date).slice(0, 10) : null;
+  const guardianName = String(body.guardian_name || '').trim();
+  const guardianWhatsapp = normalizeBrPhone(body.guardian_whatsapp);
+  const guardianCpf = String(body.guardian_cpf || '').replace(/\D/g, '');
+  const guardianEmail = String(body.guardian_email || '').trim();
+  const dueDay = Math.min(28, Math.max(1, Number(body.due_day) || 10));
+  const notes = String(body.notes || '').trim() || null;
+  const selectedCourses = Array.isArray(body.selected_courses) ? body.selected_courses : [];
+
+  if (!studentName || studentName.length < 3) {
+    return sendJson(res, 400, { error: 'Informe o nome completo do aluno.' });
+  }
+  if (!guardianName || guardianName.length < 3) {
+    return sendJson(res, 400, { error: 'Informe o nome do responsável financeiro.' });
+  }
+  if (!guardianWhatsapp || guardianWhatsapp.length < 12) {
+    return sendJson(res, 400, { error: 'Informe um WhatsApp válido do responsável financeiro.' });
+  }
+  if (!isValidCpf(guardianCpf)) {
+    return sendJson(res, 400, { error: 'Informe um CPF válido do responsável financeiro.' });
+  }
+  if (selectedCourses.length === 0) {
+    return sendJson(res, 400, { error: 'Selecione pelo menos um curso ou turma de interesse.' });
+  }
+
+  const academicYear = new Date().getFullYear();
+  const dedupeKey = `${academicYear}|${guardianCpf}|${normalizeNameForDedupe(studentName)}`;
+  const nowIso = new Date().toISOString();
+
+  // MODO A: Link Único via CRM (/reserva/:token)
+  if (token) {
+    const patchResp = await supabaseRest(
+      'adm',
+      `reservations?token=eq.${encodeURIComponent(token)}&status=eq.link_gerado`,
+      {
+        method: 'PATCH',
+        prefer: 'return=representation',
+        body: {
+          status: 'reserva_pendente',
+          academic_year: academicYear,
+          student_name: studentName,
+          student_whatsapp: studentWhatsapp || null,
+          birth_date: birthDate,
+          guardian_name: guardianName,
+          guardian_whatsapp: guardianWhatsapp,
+          guardian_cpf: guardianCpf,
+          guardian_email: guardianEmail || null,
+          due_day: dueDay,
+          notes,
+          selected_courses: selectedCourses,
+          dedupe_key: dedupeKey,
+          submitted_at: nowIso,
+        },
+      }
+    );
+
+    if (patchResp.status === 409) {
+      return sendJson(res, 409, {
+        duplicate: true,
+        error:
+          'Já recebemos uma reserva para este aluno com este CPF neste ano letivo. Nossa equipe entrará em contato pelo WhatsApp.',
+      });
+    }
+
+    const updatedRows = patchResp.ok ? await patchResp.json() : [];
+    const updated = updatedRows?.[0];
+    if (!updated) {
+      return sendJson(res, 409, {
+        alreadySubmitted: true,
+        error: 'Este link de reserva já foi utilizado anteriormente.',
+      });
+    }
+
+    // Opção A: Se veio do CRM, move o lead para a coluna "Ganho" (enrollment_status = 'pendente') + nota na timeline
+    if (updated.lead_id) {
+      try {
+        const stResp = await supabaseRest('crm', 'stages?select=id,slug,name');
+        const stages = stResp.ok ? await stResp.json() : [];
+        const wonStage = stages.find((s) => {
+          const txt = `${s.slug || ''} ${s.name || ''}`.toLowerCase();
+          return txt.includes('ganho') || txt.includes('won');
+        });
+
+        if (wonStage?.id) {
+          await supabaseRest('crm', `leads?id=eq.${encodeURIComponent(updated.lead_id)}`, {
+            method: 'PATCH',
+            body: { stage_id: wonStage.id, last_activity_at: nowIso },
+          });
+        }
+
+        const courseLabels = selectedCourses.map((c) => c.label || c.modality).join(', ');
+        await supabaseRest('crm', 'lead_notes', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: [
+            {
+              lead_id: updated.lead_id,
+              author_name: 'Reserva Remota ADM',
+              content: `✅ Reserva de vaga remota preenchida para ${studentName} (Resp.: ${guardianName}). Cursos escolhidos: ${courseLabels}.`,
+            },
+          ],
+        });
+      } catch (crmErr) {
+        console.error('[Reservation CRM Sync Error]', crmErr);
+      }
+    }
+
+    return sendJson(res, 200, { ok: true, id: updated.id });
+  }
+
+  // MODO B: Link Fixo Genérico (/reserva) — sem envio para o CRM
+  const dupCheck = await supabaseRest(
+    'adm',
+    `reservations?dedupe_key=eq.${encodeURIComponent(dedupeKey)}&status=in.(reserva_pendente,convertida)&select=id`
+  );
+  const existingDup = dupCheck.ok ? await dupCheck.json() : [];
+  if (existingDup.length > 0) {
+    return sendJson(res, 409, {
+      duplicate: true,
+      error:
+        'Já recebemos uma reserva para este aluno com este CPF neste ano letivo. Nossa equipe entrará em contato pelo WhatsApp.',
+    });
+  }
+
+  const insResp = await supabaseRest('adm', 'reservations', {
+    method: 'POST',
+    prefer: 'return=representation',
+    body: [
+      {
+        source: 'link_publico',
+        status: 'reserva_pendente',
+        academic_year: academicYear,
+        student_name: studentName,
+        student_whatsapp: studentWhatsapp || null,
+        birth_date: birthDate,
+        guardian_name: guardianName,
+        guardian_whatsapp: guardianWhatsapp,
+        guardian_cpf: guardianCpf,
+        guardian_email: guardianEmail || null,
+        due_day: dueDay,
+        notes,
+        selected_courses: selectedCourses,
+        dedupe_key: dedupeKey,
+        submitted_at: nowIso,
+      },
+    ],
+  });
+
+  if (insResp.status === 409) {
+    return sendJson(res, 409, {
+      duplicate: true,
+      error:
+        'Já recebemos uma reserva para este aluno com este CPF neste ano letivo. Nossa equipe entrará em contato pelo WhatsApp.',
+    });
+  }
+
+  if (!insResp.ok) {
+    const detail = await insResp.text();
+    return sendJson(res, 500, { error: `Erro ao registrar reserva: ${detail}` });
+  }
+
+  const created = (await insResp.json())?.[0];
+  return sendJson(res, 200, { ok: true, id: created?.id });
+}
+
 // Webhook da Segunda Instância Evolution API (Equipe consultando o sistema via WhatsApp)
 async function handleTeamWhatsAppWebhook(req, res) {
   const body = await readJsonBody(req);
@@ -368,12 +619,22 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true, service: 'hp-academy-adm' });
   }
 
-  // Webhooks públicos
+  // Webhooks públicos & Rotas públicas de Reserva de Vaga Remota
   if (pathname === '/api/asaas/webhook' && req.method === 'POST') {
     return handleAsaasWebhook(req, res);
   }
   if (pathname === '/api/whatsapp/team-webhook' && req.method === 'POST') {
     return handleTeamWhatsAppWebhook(req, res);
+  }
+  if (pathname === '/api/public/reservation/catalog' && req.method === 'GET') {
+    return handlePublicReservationCatalog(req, res);
+  }
+  if (pathname.startsWith('/api/public/reservation/token/') && req.method === 'GET') {
+    const token = pathname.slice('/api/public/reservation/token/'.length);
+    return handlePublicReservationToken(token, res);
+  }
+  if (pathname === '/api/public/reservation/submit' && req.method === 'POST') {
+    return handlePublicReservationSubmit(req, res);
   }
 
   // Rotas autenticadas (JWT Supabase)

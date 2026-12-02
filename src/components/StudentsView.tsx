@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
 import {
+  Check,
+  ClipboardList,
+  Copy,
   GraduationCap,
   Loader2,
   Plus,
   Search,
   Sparkles,
+  Trash2,
   UserPlus,
 } from 'lucide-react';
 import { admDb, crmDb } from '../services/supabaseClient';
-import type { CrmPendingLead, Student } from '../types/database.types';
+import type { CrmPendingLead, Reservation, Student } from '../types/database.types';
 import { formatPhoneMask } from '../utils/format';
 import { StudentEnrollmentForm } from './StudentEnrollmentForm';
 
@@ -18,25 +22,34 @@ interface StudentsViewProps {
 }
 
 export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps) {
-  const [tab, setTab] = useState<'students' | 'crm_queue'>('students');
+  const [tab, setTab] = useState<'students' | 'reservations' | 'crm_queue'>('students');
   const [students, setStudents] = useState<Student[]>([]);
+  const [reservations, setReservations] = useState<Reservation[]>([]);
   const [crmLeads, setCrmLeads] = useState<CrmPendingLead[]>([]);
   const [loading, setLoading] = useState(true);
+  const [copiedFixedLink, setCopiedFixedLink] = useState(false);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
 
   const [selectedStudentId, setSelectedStudentId] = useState<string | 'new' | null>(null);
   const [prefillLead, setPrefillLead] = useState<CrmPendingLead | null>(null);
+  const [prefillReservation, setPrefillReservation] = useState<Reservation | null>(null);
 
   async function loadLists() {
     setLoading(true);
-    const [stuRes, stagesRes] = await Promise.all([
+    const [stuRes, resvRes, stagesRes] = await Promise.all([
       admDb().from('students').select('*').order('full_name'),
+      admDb()
+        .from('reservations')
+        .select('*')
+        .eq('status', 'reserva_pendente')
+        .order('submitted_at', { ascending: false }),
       crmDb().from('stages').select('id, slug, name'),
     ]);
 
     setStudents((stuRes.data ?? []) as Student[]);
+    setReservations((resvRes.data ?? []) as Reservation[]);
 
     // Filtra estritamente apenas a coluna "Ganho" do Kanban do CRM
     const wonStageIds = (stagesRes.data ?? [])
@@ -66,19 +79,34 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
     loadLists();
   }, []);
 
+  async function handleCancelReservation(resId: string) {
+    await admDb().from('reservations').update({ status: 'cancelada' }).eq('id', resId);
+    setReservations((prev) => prev.filter((r) => r.id !== resId));
+  }
+
+  function handleCopyPublicLink() {
+    const url = `${window.location.origin}/reserva`;
+    navigator.clipboard.writeText(url);
+    setCopiedFixedLink(true);
+    setTimeout(() => setCopiedFixedLink(false), 1800);
+  }
+
   if (selectedStudentId !== null) {
     return (
       <StudentEnrollmentForm
         studentId={selectedStudentId}
         prefillLead={prefillLead}
+        prefillReservation={prefillReservation}
         onBack={() => {
           setSelectedStudentId(null);
           setPrefillLead(null);
+          setPrefillReservation(null);
           loadLists();
         }}
         onSaved={(newId) => {
           setSelectedStudentId(newId);
           setPrefillLead(null);
+          setPrefillReservation(null);
           onDataChanged();
         }}
         onEmitBilling={onEmitBilling}
@@ -100,6 +128,16 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
     );
   });
 
+  const filteredReservations = reservations.filter((r) => {
+    if (!q) return true;
+    return (
+      (r.student_name || '').toLowerCase().includes(q) ||
+      (r.guardian_name || '').toLowerCase().includes(q) ||
+      (r.guardian_whatsapp || '').includes(q) ||
+      (r.guardian_cpf || '').includes(q)
+    );
+  });
+
   const filteredLeads = crmLeads.filter((l) => {
     if (!q) return true;
     return l.name.toLowerCase().includes(q) || l.phone.includes(q);
@@ -107,9 +145,9 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
 
   return (
     <div className="space-y-4">
-      {/* Abas: Alunos Matriculados | Pendentes do CRM */}
+      {/* Abas: Alunos | Reservas | Vindos do CRM */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-xl bg-[#f6f7f9] p-1 border border-[#e5e9f0]">
+        <div className="inline-flex flex-wrap rounded-xl bg-[#f6f7f9] p-1 border border-[#e5e9f0] gap-0.5">
           <button
             type="button"
             onClick={() => setTab('students')}
@@ -123,6 +161,18 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
           </button>
           <button
             type="button"
+            onClick={() => setTab('reservations')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+              tab === 'reservations'
+                ? 'bg-emerald-600 text-white shadow-2xs'
+                : 'text-[#5a6577] hover:text-emerald-700'
+            }`}
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            Reservas ({reservations.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('crm_queue')}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer ${
               tab === 'crm_queue'
@@ -131,7 +181,7 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
             }`}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Vindos do CRM ({crmLeads.length})
+            CRM Ganho ({crmLeads.length})
           </button>
         </div>
 
@@ -139,6 +189,7 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
           type="button"
           onClick={() => {
             setPrefillLead(null);
+            setPrefillReservation(null);
             setSelectedStudentId('new');
           }}
           className="inline-flex items-center gap-1.5 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-4 py-2 text-xs font-bold uppercase tracking-wide shadow-sm cursor-pointer"
@@ -159,7 +210,9 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
             placeholder={
               tab === 'students'
                 ? 'Buscar por nome, matrícula, WhatsApp ou CPF...'
-                : 'Buscar lead do CRM por nome ou WhatsApp...'
+                : tab === 'reservations'
+                  ? 'Buscar reserva por aluno, responsável ou CPF...'
+                  : 'Buscar lead ganho do CRM por nome ou WhatsApp...'
             }
             className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] pl-9 pr-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none"
           />
@@ -176,6 +229,17 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
             <option value="all">Todos</option>
           </select>
         )}
+
+        {tab === 'reservations' && (
+          <button
+            type="button"
+            onClick={handleCopyPublicLink}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer shrink-0"
+          >
+            {copiedFixedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            {copiedFixedLink ? 'Link copiado!' : 'Copiar link /reserva'}
+          </button>
+        )}
       </div>
 
       {loading ? (
@@ -189,8 +253,8 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
             <GraduationCap className="h-8 w-8 text-[#8a94a6] mx-auto mb-2" />
             <p className="text-sm font-semibold text-[#0f1f38]">Nenhum aluno encontrado</p>
             <p className="text-xs text-[#5a6577] mt-1">
-              Clique em <strong>Novo Aluno</strong> ou importe um lead da aba{' '}
-              <strong>Vindos do CRM</strong>.
+              Clique em <strong>Novo Aluno</strong> ou converta uma reserva da aba{' '}
+              <strong>Reservas</strong>.
             </p>
           </div>
         ) : (
@@ -229,9 +293,97 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
             ))}
           </div>
         )
+      ) : tab === 'reservations' ? (
+        filteredReservations.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-[#cbd5e1] bg-[#f6f7f9]/60 p-8 text-center space-y-2">
+            <ClipboardList className="h-8 w-8 text-[#8a94a6] mx-auto" />
+            <p className="text-sm font-semibold text-[#0f1f38]">Nenhuma reserva pendente</p>
+            <p className="text-xs text-[#5a6577]">
+              Envie o link público <strong>/reserva</strong> ou um link único pelo CRM para receber
+              pré-matrículas aqui.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {filteredReservations.map((r) => (
+              <div
+                key={r.id}
+                className="rounded-2xl border border-[#e5e9f0] bg-white p-4 space-y-2.5 shadow-2xs"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-bold text-[#012d63] truncate">
+                        {r.student_name || 'Sem nome'}
+                      </p>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          r.source === 'crm_link'
+                            ? 'bg-[#eb5b29]/12 text-[#eb5b29]'
+                            : 'bg-[#012d63]/8 text-[#012d63]'
+                        }`}
+                      >
+                        {r.source === 'crm_link' ? 'Link CRM' : 'Link Público'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#5a6577] mt-0.5">
+                      Resp.: <strong>{r.guardian_name || '—'}</strong> ·{' '}
+                      {r.guardian_whatsapp ? formatPhoneMask(r.guardian_whatsapp) : 'Sem WA'}
+                      {r.due_day ? ` · Venc. dia ${r.due_day}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPrefillLead(null);
+                        setPrefillReservation(r);
+                        setSelectedStudentId('new');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      Converter
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCancelReservation(r.id)}
+                      title="Descartar reserva"
+                      className="p-2 rounded-xl text-[#8a94a6] hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {Array.isArray(r.selected_courses) && r.selected_courses.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {r.selected_courses.map((c, idx) => (
+                      <span
+                        key={`${r.id}-${idx}`}
+                        className="rounded-lg bg-[#f6f7f9] border border-[#e5e9f0] px-2 py-0.5 text-[11px] font-semibold text-[#0f1f38]"
+                      >
+                        {c.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {r.notes && (
+                  <p className="text-xs text-[#5a6577] italic border-t border-[#e5e9f0] pt-2">
+                    “{r.notes}”
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )
       ) : filteredLeads.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[#cbd5e1] bg-[#f6f7f9]/60 p-8 text-center">
-          <p className="text-sm font-semibold text-[#0f1f38]">Nenhum lead pendente no CRM</p>
+          <p className="text-sm font-semibold text-[#0f1f38]">
+            Nenhum lead pendente na coluna Ganho do CRM
+          </p>
         </div>
       ) : (
         <div className="space-y-2">
@@ -249,6 +401,7 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
               <button
                 type="button"
                 onClick={() => {
+                  setPrefillReservation(null);
                   setPrefillLead(lead);
                   setSelectedStudentId('new');
                 }}

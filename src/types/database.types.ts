@@ -221,6 +221,38 @@ export interface CrmPendingLead {
   created_at: string;
 }
 
+export interface ReservationCourseSelection {
+  course_id: string;
+  class_id: string | null;
+  modality: Modality;
+  label: string;
+}
+
+export interface Reservation {
+  id: string;
+  token: string;
+  source: 'crm_link' | 'link_publico';
+  lead_id: string | null;
+  academic_year: number;
+  status: 'link_gerado' | 'reserva_pendente' | 'convertida' | 'cancelada';
+  prefill_name: string | null;
+  prefill_phone: string | null;
+  student_name: string | null;
+  student_whatsapp: string | null;
+  birth_date: string | null;
+  guardian_name: string | null;
+  guardian_whatsapp: string | null;
+  guardian_cpf: string | null;
+  guardian_email: string | null;
+  due_day: number | null;
+  notes: string | null;
+  selected_courses: ReservationCourseSelection[];
+  converted_student_id: string | null;
+  submitted_at: string | null;
+  converted_at: string | null;
+  created_at: string;
+}
+
 export interface AdmSettings {
   id: boolean;
   whatsapp_client_mode: 'crm_shared' | 'custom';
