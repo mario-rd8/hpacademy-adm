@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ClipboardList,
+  ExternalLink,
+  History,
   Loader2,
   MessageCircle,
   Printer,
@@ -22,9 +25,30 @@ import type {
 } from '../types/database.types';
 import { formatPhoneMask, MODALITY_LABELS } from '../utils/format';
 
+interface SavedSessionSummary {
+  id: string;
+  class_id: string;
+  session_date: string;
+  teacher_id: string | null;
+  presentCount: number;
+  absentCount: number;
+}
+
+interface BatchPrintSheet {
+  sessionId: string;
+  classCode: string;
+  subjectName: string;
+  teacherName: string;
+  sessionDate: string;
+  timeLabel: string;
+  rows: Array<{ studentName: string; present: boolean }>;
+}
+
 export function AttendanceView() {
   const { user, session } = useAuth();
   const currentYear = new Date().getFullYear();
+
+  const [viewTab, setViewTab] = useState<'editor' | 'history'>('editor');
 
   const [loading, setLoading] = useState(true);
   const [classes, setClasses] = useState<ClassItem[]>([]);
@@ -48,6 +72,14 @@ export function AttendanceView() {
   const [absenceModalOpen, setAbsenceModalOpen] = useState(false);
   const [absentQueue, setAbsentQueue] = useState<Student[]>([]);
   const [sendingAbsences, setSendingAbsences] = useState(false);
+
+  // Histórico de Atas + Impressão em lote
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyClassFilter, setHistoryClassFilter] = useState<string>('ALL');
+  const [savedSessions, setSavedSessions] = useState<SavedSessionSummary[]>([]);
+  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const [batchSheets, setBatchSheets] = useState<BatchPrintSheet[] | null>(null);
+  const [preparingBatch, setPreparingBatch] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -76,6 +108,7 @@ export function AttendanceView() {
     };
   }, []);
 
+  const classMap = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
   const courseMap = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const teacherMap = useMemo(() => new Map(teachers.map((t) => [t.id, t])), [teachers]);
@@ -84,6 +117,68 @@ export function AttendanceView() {
     () => classes.find((c) => c.id === selectedClassId) ?? null,
     [classes, selectedClassId]
   );
+
+  const getClassTimeForDate = useCallback(
+    (classId: string, dateIso: string) => {
+      const dow = new Date(`${dateIso}T12:00:00`).getDay();
+      const match =
+        schedules.find((s) => s.class_id === classId && s.day_of_week === dow) ||
+        schedules.find((s) => s.class_id === classId);
+      return match ? `${match.start_time.slice(0, 5)} às ${match.end_time.slice(0, 5)}` : '—';
+    },
+    [schedules]
+  );
+
+  // Carrega Histórico de Atas salvas
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const { data: sessData } = await admDb()
+        .from('attendance_sessions')
+        .select('id, class_id, session_date, teacher_id')
+        .order('session_date', { ascending: false })
+        .limit(150);
+
+      const sessList = sessData ?? [];
+      if (sessList.length === 0) {
+        setSavedSessions([]);
+        return;
+      }
+
+      const { data: recData } = await admDb()
+        .from('attendance_records')
+        .select('session_id, present')
+        .in(
+          'session_id',
+          sessList.map((s) => s.id)
+        );
+
+      const counts = new Map<string, { present: number; absent: number }>();
+      for (const r of recData ?? []) {
+        const cur = counts.get(r.session_id) || { present: 0, absent: 0 };
+        if (r.present) cur.present += 1;
+        else cur.absent += 1;
+        counts.set(r.session_id, cur);
+      }
+
+      setSavedSessions(
+        sessList.map((s) => ({
+          id: s.id,
+          class_id: s.class_id,
+          session_date: s.session_date,
+          teacher_id: s.teacher_id,
+          presentCount: counts.get(s.id)?.present ?? 0,
+          absentCount: counts.get(s.id)?.absent ?? 0,
+        }))
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
 
   // Carrega APENAS alunos ATIVOS matriculados na turma + sessão/presenças da data
   useEffect(() => {
@@ -190,6 +285,8 @@ export function AttendanceView() {
         .upsert(rows, { onConflict: 'session_id,student_id' });
       if (recErr) throw recErr;
 
+      loadHistory();
+
       const absents = activeStudents.filter((stu) => !presenceMap[stu.id]);
       if (absents.length > 0) {
         setAbsentQueue(absents);
@@ -257,14 +354,89 @@ export function AttendanceView() {
     }
   }
 
-  const classTimeLabel = useMemo(() => {
-    if (!selectedClass) return '—';
-    const dow = new Date(`${sessionDate}T12:00:00`).getDay();
-    const match =
-      schedules.find((s) => s.class_id === selectedClass.id && s.day_of_week === dow) ||
-      schedules.find((s) => s.class_id === selectedClass.id);
-    return match ? `${match.start_time.slice(0, 5)} às ${match.end_time.slice(0, 5)}` : '—';
-  }, [selectedClass, schedules, sessionDate]);
+  // Impressão em lote (1 ou várias atas selecionadas no mesmo PDF multipágina)
+  async function handlePrintBatch(ids: string[]) {
+    if (ids.length === 0) return;
+    setPreparingBatch(true);
+    try {
+      const chosenSessions = savedSessions.filter((s) => ids.includes(s.id));
+      const { data: recData } = await admDb()
+        .from('attendance_records')
+        .select('session_id, student_id, present')
+        .in('session_id', ids);
+
+      const records = recData ?? [];
+      const studentIds = Array.from(new Set(records.map((r) => r.student_id)));
+      const studentNameMap = new Map<string, string>();
+      if (studentIds.length > 0) {
+        const { data: stuData } = await admDb()
+          .from('students')
+          .select('id, full_name')
+          .in('id', studentIds);
+        for (const s of stuData ?? []) studentNameMap.set(s.id, s.full_name);
+      }
+
+      const sheets: BatchPrintSheet[] = chosenSessions.map((sess) => {
+        const cls = classMap.get(sess.class_id);
+        const crs = cls ? courseMap.get(cls.course_id) : null;
+        const sub = crs ? subjectMap.get(crs.subject_id) : null;
+        const teaId = sess.teacher_id || cls?.teacher_id || null;
+        const rows = records
+          .filter((r) => r.session_id === sess.id)
+          .map((r) => ({
+            studentName: studentNameMap.get(r.student_id) || 'Aluno',
+            present: r.present,
+          }))
+          .sort((a, b) => a.studentName.localeCompare(b.studentName));
+
+        return {
+          sessionId: sess.id,
+          classCode: cls?.code || 'Turma',
+          subjectName: sub?.name || '',
+          teacherName: teaId ? teacherMap.get(teaId)?.full_name || '—' : '—',
+          sessionDate: sess.session_date,
+          timeLabel: getClassTimeForDate(sess.class_id, sess.session_date),
+          rows,
+        };
+      });
+
+      setBatchSheets(sheets);
+      setTimeout(() => {
+        window.print();
+        setTimeout(() => setBatchSheets(null), 600);
+      }, 150);
+    } finally {
+      setPreparingBatch(false);
+    }
+  }
+
+  function handleOpenSavedSession(sess: SavedSessionSummary) {
+    setSelectedClassId(sess.class_id);
+    setSessionDate(sess.session_date);
+    setViewTab('editor');
+  }
+
+  const filteredHistory = useMemo(() => {
+    if (historyClassFilter === 'ALL') return savedSessions;
+    return savedSessions.filter((s) => s.class_id === historyClassFilter);
+  }, [savedSessions, historyClassFilter]);
+
+  function toggleSelectSession(id: string) {
+    setSelectedSessionIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAllFiltered() {
+    const filteredIds = filteredHistory.map((s) => s.id);
+    const allSelected =
+      filteredIds.length > 0 && filteredIds.every((id) => selectedSessionIds.includes(id));
+    if (allSelected) {
+      setSelectedSessionIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedSessionIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  }
 
   if (loading) {
     return (
@@ -279,169 +451,419 @@ export function AttendanceView() {
     ? teacherMap.get(selectedClass.teacher_id)?.full_name || '—'
     : '—';
   const presentCount = activeStudents.filter((s) => presenceMap[s.id]).length;
+  const classTimeLabel = selectedClass ? getClassTimeForDate(selectedClass.id, sessionDate) : '—';
 
   return (
     <div className="space-y-4 pb-12">
-      {/* Controles (ocultos na impressão) */}
-      <div className="print:hidden grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-            Turma
-          </label>
-          <select
-            value={selectedClassId}
-            onChange={(e) => setSelectedClassId(e.target.value)}
-            className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2.5 text-sm font-bold text-[#012d63]"
+      {/* Abas: Lançar Ata | Histórico de Atas */}
+      <div className="print:hidden flex items-center justify-between gap-2">
+        <div className="inline-flex rounded-xl bg-[#f6f7f9] p-1 border border-[#e5e9f0]">
+          <button
+            type="button"
+            onClick={() => setViewTab('editor')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+              viewTab === 'editor'
+                ? 'bg-[#012d63] text-white shadow-2xs'
+                : 'text-[#5a6577] hover:text-[#012d63]'
+            }`}
           >
-            {classes.map((cls) => {
-              const crs = courseMap.get(cls.course_id);
-              const sub = crs ? subjectMap.get(crs.subject_id) : null;
-              return (
-                <option key={cls.id} value={cls.id}>
-                  {cls.code} — {sub?.name} ({crs ? MODALITY_LABELS[crs.modality] : ''})
-                </option>
-              );
-            })}
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-            Data da Aula
-          </label>
-          <input
-            type="date"
-            value={sessionDate}
-            onChange={(e) => setSessionDate(e.target.value)}
-            className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2.5 text-sm font-bold text-[#012d63]"
-          />
+            <ClipboardList className="h-3.5 w-3.5" />
+            Lançar Ata
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewTab('history');
+              loadHistory();
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+              viewTab === 'history'
+                ? 'bg-[#012d63] text-white shadow-2xs'
+                : 'text-[#5a6577] hover:text-[#012d63]'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            Histórico ({savedSessions.length})
+          </button>
         </div>
       </div>
 
-      {/* Área Imprimível (A4 1 página — minimalista) */}
-      <div className="ata-print-sheet rounded-2xl border border-[#e5e9f0] bg-white p-5 space-y-4">
-        <div className="flex items-center justify-between gap-4 border-b border-[#e5e9f0] pb-3">
-          <div>
-            <h3 className="text-lg font-bold text-[#012d63] tracking-tight">ATA DE AULA</h3>
-            <p className="text-xs font-semibold text-[#5a6577]">
-              Turma: <strong className="text-[#0f1f38]">{selectedClass?.code || '—'}</strong>
-            </p>
-          </div>
-          <img
-            src="/assets/HPAcademy_horizontal.svg"
-            alt="HP Academy"
-            className="h-7 w-auto"
-          />
-        </div>
-
-        <div className="rounded-xl border border-[#e5e9f0] bg-[#f6f7f9]/50 px-4 py-3 grid grid-cols-2 gap-y-1.5 gap-x-4 text-xs">
-          <div>
-            <span className="text-[#5a6577]">Professor: </span>
-            <strong className="text-[#0f1f38]">{teacherName}</strong>
-          </div>
-          <div>
-            <span className="text-[#5a6577]">Qtde de alunos ativos: </span>
-            <strong className="text-[#012d63]">{activeStudents.length}</strong>
-            <span className="print:hidden text-[#8a94a6] ml-1">({presentCount} presentes)</span>
-          </div>
-          <div>
-            <span className="text-[#5a6577]">Data: </span>
-            <strong className="text-[#0f1f38]">
-              {new Date(`${sessionDate}T12:00:00`).toLocaleDateString('pt-BR')}
-            </strong>
-          </div>
-          <div>
-            <span className="text-[#5a6577]">Hora: </span>
-            <strong className="text-[#0f1f38]">{classTimeLabel}</strong>
-          </div>
-        </div>
-
-        {loadingRoster ? (
-          <div className="flex items-center justify-center py-8 text-xs text-[#5a6577] gap-2">
-            <Loader2 className="h-4 w-4 animate-spin text-[#012d63]" />
-            Carregando lista de alunos...
-          </div>
-        ) : activeStudents.length === 0 ? (
-          <p className="py-6 text-center text-xs text-[#8a94a6]">
-            Nenhum aluno ativo matriculado nesta turma para {currentYear}.
-          </p>
-        ) : (
-          <div className="divide-y divide-[#e5e9f0]">
-            <div className="flex items-center justify-between pb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
-              <span>Nome do Aluno</span>
-              <span className="w-16 text-center">Presença</span>
+      {/* ABA 1: LANÇAR / IMPRIMIR ATA */}
+      {viewTab === 'editor' && (
+        <>
+          <div className="print:hidden grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+                Turma
+              </label>
+              <select
+                value={selectedClassId}
+                onChange={(e) => setSelectedClassId(e.target.value)}
+                className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2.5 text-sm font-bold text-[#012d63]"
+              >
+                {classes.map((cls) => {
+                  const crs = courseMap.get(cls.course_id);
+                  const sub = crs ? subjectMap.get(crs.subject_id) : null;
+                  return (
+                    <option key={cls.id} value={cls.id}>
+                      {cls.code} — {sub?.name} ({crs ? MODALITY_LABELS[crs.modality] : ''})
+                    </option>
+                  );
+                })}
+              </select>
             </div>
 
-            {activeStudents.map((stu, idx) => {
-              const present = Boolean(presenceMap[stu.id]);
-              return (
-                <div
-                  key={stu.id}
-                  className="flex items-center justify-between py-2 text-sm text-[#0f1f38]"
-                >
-                  <span className="font-medium truncate pr-3">
-                    <span className="text-xs text-[#8a94a6] mr-2">{idx + 1}.</span>
-                    {stu.full_name}
-                  </span>
-                  <div className="w-16 flex justify-center">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleLocal(stu.id)}
-                      aria-label={`Marcar presença de ${stu.full_name}`}
-                      className={`h-6 w-6 rounded-full border-2 flex items-center justify-center transition-all cursor-pointer ${
-                        present
-                          ? 'bg-emerald-500 border-emerald-600 text-white'
-                          : 'bg-white border-[#0f1f38]/40 hover:border-[#012d63]'
-                      }`}
-                    >
-                      {present && <Check className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+                Data da Aula
+              </label>
+              <input
+                type="date"
+                value={sessionDate}
+                onChange={(e) => setSessionDate(e.target.value)}
+                className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2.5 text-sm font-bold text-[#012d63]"
+              />
+            </div>
           </div>
-        )}
-      </div>
 
-      {feedback && (
-        <div
-          className={`print:hidden rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
-              : 'bg-red-50 border border-red-200 text-red-700'
-          }`}
-        >
-          {feedback.type === 'ok' ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-          ) : (
-            <AlertCircle className="h-4 w-4 shrink-0" />
+          <div
+            className={`${batchSheets ? 'print:hidden' : 'ata-print-sheet'} rounded-2xl border border-[#e5e9f0] bg-white p-5 space-y-4`}
+          >
+            <div className="flex items-center justify-between gap-4 border-b border-[#e5e9f0] pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-[#012d63] tracking-tight">ATA DE AULA</h3>
+                <p className="text-xs font-semibold text-[#5a6577]">
+                  Turma: <strong className="text-[#0f1f38]">{selectedClass?.code || '—'}</strong>
+                </p>
+              </div>
+              <img
+                src="/assets/HPAcademy_horizontal.svg"
+                alt="HP Academy"
+                className="h-7 w-auto"
+              />
+            </div>
+
+            <div className="rounded-xl border border-[#e5e9f0] bg-[#f6f7f9]/50 px-4 py-3 grid grid-cols-2 gap-y-1.5 gap-x-4 text-xs">
+              <div>
+                <span className="text-[#5a6577]">Professor: </span>
+                <strong className="text-[#0f1f38]">{teacherName}</strong>
+              </div>
+              <div>
+                <span className="text-[#5a6577]">Qtde de alunos ativos: </span>
+                <strong className="text-[#012d63]">{activeStudents.length}</strong>
+                <span className="print:hidden text-[#8a94a6] ml-1">({presentCount} presentes)</span>
+              </div>
+              <div>
+                <span className="text-[#5a6577]">Data: </span>
+                <strong className="text-[#0f1f38]">
+                  {new Date(`${sessionDate}T12:00:00`).toLocaleDateString('pt-BR')}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#5a6577]">Hora: </span>
+                <strong className="text-[#0f1f38]">{classTimeLabel}</strong>
+              </div>
+            </div>
+
+            {loadingRoster ? (
+              <div className="flex items-center justify-center py-8 text-xs text-[#5a6577] gap-2">
+                <Loader2 className="h-4 w-4 animate-spin text-[#012d63]" />
+                Carregando lista de alunos...
+              </div>
+            ) : activeStudents.length === 0 ? (
+              <p className="py-6 text-center text-xs text-[#8a94a6]">
+                Nenhum aluno ativo matriculado nesta turma para {currentYear}.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#e5e9f0]">
+                <div className="flex items-center justify-between pb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
+                  <span>Nome do Aluno</span>
+                  <span className="w-16 text-center">Presença</span>
+                </div>
+
+                {activeStudents.map((stu, idx) => {
+                  const present = Boolean(presenceMap[stu.id]);
+                  return (
+                    <div
+                      key={stu.id}
+                      className="flex items-center justify-between py-2 text-sm text-[#0f1f38]"
+                    >
+                      <span className="font-medium truncate pr-3">
+                        <span className="text-xs text-[#8a94a6] mr-2">{idx + 1}.</span>
+                        {stu.full_name}
+                      </span>
+                      <div className="w-16 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleLocal(stu.id)}
+                          aria-label={`Marcar presença de ${stu.full_name}`}
+                          className={`h-6 w-6 rounded-full border-2 flex items-center justify-center transition-all cursor-pointer ${
+                            present
+                              ? 'bg-emerald-500 border-emerald-600 text-white'
+                              : 'bg-white border-[#0f1f38]/40 hover:border-[#012d63]'
+                          }`}
+                        >
+                          {present && <Check className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {feedback && (
+            <div
+              className={`print:hidden rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
+                feedback.type === 'ok'
+                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                  : 'bg-red-50 border border-red-200 text-red-700'
+              }`}
+            >
+              {feedback.type === 'ok' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              )}
+              <span>{feedback.text}</span>
+            </div>
           )}
-          <span>{feedback.text}</span>
+
+          <div className="print:hidden grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={savingList || activeStudents.length === 0}
+              onClick={handleSaveAttendanceList}
+              className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white py-3 text-xs font-bold uppercase tracking-wide shadow-md transition-all cursor-pointer"
+            >
+              {savingList ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              Salvar Lista de Presenças
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white py-3 text-xs font-bold uppercase tracking-wide shadow-md transition-all cursor-pointer"
+            >
+              <Printer className="h-4 w-4" />
+              Imprimir Ata (A4 · 1 Página)
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* ABA 2: HISTÓRICO DE ATAS + FILTRO POR TURMA + IMPRESSÃO EM LOTE */}
+      {viewTab === 'history' && (
+        <div className="print:hidden space-y-3.5">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <select
+              value={historyClassFilter}
+              onChange={(e) => setHistoryClassFilter(e.target.value)}
+              className="flex-1 rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#012d63]"
+            >
+              <option value="ALL">Todas as turmas ({savedSessions.length} atas)</option>
+              {classes.map((cls) => {
+                const crs = courseMap.get(cls.course_id);
+                const sub = crs ? subjectMap.get(crs.subject_id) : null;
+                return (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.code} — {sub?.name} ({crs ? MODALITY_LABELS[crs.modality] : ''})
+                  </option>
+                );
+              })}
+            </select>
+
+            {filteredHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleSelectAllFiltered}
+                className="rounded-xl border border-[#e5e9f0] bg-white hover:bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#012d63] cursor-pointer shrink-0"
+              >
+                {filteredHistory.every((s) => selectedSessionIds.includes(s.id))
+                  ? 'Limpar seleção'
+                  : 'Selecionar todas'}
+              </button>
+            )}
+          </div>
+
+          {selectedSessionIds.length > 0 && (
+            <div className="rounded-2xl bg-[#012d63] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-md">
+              <span className="text-xs font-bold">
+                {selectedSessionIds.length} ata(s) selecionada(s) para PDF multipágina
+              </span>
+              <button
+                type="button"
+                disabled={preparingBatch}
+                onClick={() => handlePrintBatch(selectedSessionIds)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-4 py-2 text-xs font-bold uppercase cursor-pointer"
+              >
+                {preparingBatch ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Printer className="h-3.5 w-3.5" />
+                )}
+                Imprimir / Salvar PDF ({selectedSessionIds.length})
+              </button>
+            </div>
+          )}
+
+          {historyLoading ? (
+            <div className="flex items-center justify-center py-10 text-xs text-[#5a6577] gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-[#012d63]" />
+              Carregando histórico de atas...
+            </div>
+          ) : filteredHistory.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#cbd5e1] bg-[#f6f7f9]/60 p-8 text-center">
+              <History className="h-8 w-8 text-[#8a94a6] mx-auto mb-2" />
+              <p className="text-sm font-semibold text-[#0f1f38]">Nenhuma ata salva encontrada</p>
+              <p className="text-xs text-[#5a6577] mt-1">
+                Salve uma lista de presenças na aba <strong>Lançar Ata</strong> para ela aparecer
+                aqui.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredHistory.map((sess) => {
+                const cls = classMap.get(sess.class_id);
+                const crs = cls ? courseMap.get(cls.course_id) : null;
+                const sub = crs ? subjectMap.get(crs.subject_id) : null;
+                const checked = selectedSessionIds.includes(sess.id);
+
+                return (
+                  <div
+                    key={sess.id}
+                    className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 transition-all ${
+                      checked
+                        ? 'border-[#012d63] bg-[#012d63]/[0.03]'
+                        : 'border-[#e5e9f0] bg-white hover:border-[#012d63]/30'
+                    }`}
+                  >
+                    <label className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSelectSession(sess.id)}
+                        className="h-4 w-4 accent-[#eb5b29] rounded shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-[#012d63]">
+                            {new Date(`${sess.session_date}T12:00:00`).toLocaleDateString('pt-BR')}
+                          </span>
+                          <span className="rounded-md bg-[#012d63]/8 px-2 py-0.5 text-[10px] font-bold text-[#012d63]">
+                            {cls?.code || 'Turma'}
+                          </span>
+                          {sub && (
+                            <span className="text-xs font-semibold text-[#5a6577] truncate">
+                              {sub.name}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[#5a6577] mt-0.5">
+                          <strong className="text-emerald-600">{sess.presentCount} presentes</strong>{' '}
+                          · <strong className="text-red-600">{sess.absentCount} faltas</strong>
+                        </p>
+                      </div>
+                    </label>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handlePrintBatch([sess.id])}
+                        title="Imprimir esta ata"
+                        className="p-2 rounded-xl text-[#5a6577] hover:text-[#012d63] hover:bg-[#f6f7f9] cursor-pointer"
+                      >
+                        <Printer className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenSavedSession(sess)}
+                        title="Abrir na edição"
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] hover:border-[#012d63]/40 px-2.5 py-1.5 text-[11px] font-bold text-[#012d63] cursor-pointer"
+                      >
+                        Abrir
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Botões: Salvar Lista de Presenças + Imprimir Ata */}
-      <div className="print:hidden grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <button
-          type="button"
-          disabled={savingList || activeStudents.length === 0}
-          onClick={handleSaveAttendanceList}
-          className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white py-3 text-xs font-bold uppercase tracking-wide shadow-md transition-all cursor-pointer"
-        >
-          {savingList ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          Salvar Lista de Presenças
-        </button>
+      {/* Container exclusivo de Impressão em Lote (1 ata por página A4) */}
+      {batchSheets && (
+        <div className="hidden print:block ata-batch-print">
+          {batchSheets.map((sheet) => (
+            <div key={sheet.sessionId} className="ata-batch-page space-y-4 bg-white">
+              <div className="flex items-center justify-between gap-4 border-b border-[#e5e9f0] pb-3">
+                <div>
+                  <h3 className="text-lg font-bold text-[#012d63] tracking-tight">ATA DE AULA</h3>
+                  <p className="text-xs font-semibold text-[#5a6577]">
+                    Turma: <strong className="text-[#0f1f38]">{sheet.classCode}</strong>
+                    {sheet.subjectName ? ` — ${sheet.subjectName}` : ''}
+                  </p>
+                </div>
+                <img
+                  src="/assets/HPAcademy_horizontal.svg"
+                  alt="HP Academy"
+                  className="h-7 w-auto"
+                />
+              </div>
 
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white py-3 text-xs font-bold uppercase tracking-wide shadow-md transition-all cursor-pointer"
-        >
-          <Printer className="h-4 w-4" />
-          Imprimir Ata (A4 · 1 Página)
-        </button>
-      </div>
+              <div className="rounded-xl border border-[#e5e9f0] px-4 py-3 grid grid-cols-2 gap-y-1.5 gap-x-4 text-xs">
+                <div>
+                  <span className="text-[#5a6577]">Professor: </span>
+                  <strong className="text-[#0f1f38]">{sheet.teacherName}</strong>
+                </div>
+                <div>
+                  <span className="text-[#5a6577]">Total: </span>
+                  <strong className="text-[#012d63]">{sheet.rows.length} alunos</strong> (
+                  {sheet.rows.filter((r) => r.present).length} presentes)
+                </div>
+                <div>
+                  <span className="text-[#5a6577]">Data: </span>
+                  <strong className="text-[#0f1f38]">
+                    {new Date(`${sheet.sessionDate}T12:00:00`).toLocaleDateString('pt-BR')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[#5a6577]">Hora: </span>
+                  <strong className="text-[#0f1f38]">{sheet.timeLabel}</strong>
+                </div>
+              </div>
+
+              <div className="divide-y divide-[#e5e9f0]">
+                <div className="flex items-center justify-between pb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
+                  <span>Nome do Aluno</span>
+                  <span className="w-20 text-center">Presença</span>
+                </div>
+                {sheet.rows.map((r, idx) => (
+                  <div
+                    key={`${sheet.sessionId}-${idx}`}
+                    className="flex items-center justify-between py-2 text-sm text-[#0f1f38]"
+                  >
+                    <span className="font-medium">
+                      <span className="text-xs text-[#8a94a6] mr-2">{idx + 1}.</span>
+                      {r.studentName}
+                    </span>
+                    <span className="w-20 text-center text-xs font-bold">
+                      {r.present ? '● Presente' : '○ Falta'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Modal: Aviso de Ausência aos Responsáveis */}
       {absenceModalOpen && (

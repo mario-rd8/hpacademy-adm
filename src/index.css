@@ -106,7 +106,7 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Impressão A4 minimalista em 1 página para Ata de Aula */
+/* Impressão A4 minimalista (1 ata ou lote multipágina 1 ata/página) */
 @media print {
   @page {
     size: A4 portrait;
@@ -118,7 +118,9 @@
   }
 
   .ata-print-sheet,
-  .ata-print-sheet * {
+  .ata-print-sheet *,
+  .ata-batch-print,
+  .ata-batch-print * {
     visibility: visible;
   }
 
@@ -130,5 +132,24 @@
     box-shadow: none !important;
     padding: 0 !important;
     background: #ffffff !important;
+  }
+
+  .ata-batch-print {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff !important;
+  }
+
+  .ata-batch-page {
+    page-break-after: always;
+    break-after: page;
+    padding-bottom: 8mm;
+  }
+
+  .ata-batch-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
   }
 }
