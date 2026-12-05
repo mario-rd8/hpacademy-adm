@@ -266,9 +266,8 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
   const [lastCancellationId, setLastCancellationId] = useState<string | null>(null);
   const [cancelDoneMsg, setCancelDoneMsg] = useState<string | null>(null);
 
-  // Modal "Imprimir / Enviar Calendário PDF"
-  const [printModalOpen, setPrintModalOpen] = useState(false);
-  const [printCourseFilter, setPrintCourseFilter] = useState<string>('ALL');
+  // Modal enxuto "Enviar Grade Filtrada no WhatsApp"
+  const [waModalOpen, setWaModalOpen] = useState(false);
   const [waStudentSearch, setWaStudentSearch] = useState('');
   const [waTargetPhone, setWaTargetPhone] = useState('');
   const [sendingScheduleWa, setSendingScheduleWa] = useState(false);
@@ -791,32 +790,63 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
     }
   }
 
-  // Monta texto formatado da grade semanal para envio no WhatsApp
+  // Resumo legível dos filtros atualmente ativos na tela (WYSIWYG)
+  const activeFilterSummary = useMemo(() => {
+    const allCourseCount = programCourses.length || 4;
+    const allSelected =
+      selectedCourseCodes.length >= allCourseCount &&
+      selectedEventTypes.length >= ALL_EVENT_TYPES.length;
+    if (allSelected) return 'Todos os cursos e eventos';
+
+    const parts: string[] = [];
+    if (selectedCourseCodes.length > 0) {
+      parts.push(selectedCourseCodes.map((c) => getCourseLabel(c)).join(', '));
+    }
+    if (selectedEventTypes.length > 0 && selectedEventTypes.length < ALL_EVENT_TYPES.length) {
+      parts.push(selectedEventTypes.map((e) => EVENT_TYPE_META[e].label).join(', '));
+    }
+    return parts.join(' • ') || 'Nenhum filtro ativo';
+  }, [selectedCourseCodes, selectedEventTypes, programCourses]);
+
+  // Monta texto formatado da grade atualmente filtrada na tela para envio no WhatsApp
   function buildScheduleWhatsAppText(): string {
-    const scopeTitle =
-      printCourseFilter === 'ALL'
-        ? 'Grade Completa'
-        : printCourseFilter === 'SSA_ALL'
-          ? 'SSA (1, 2 e 3)'
-          : getCourseLabel(printCourseFilter);
+    const daysSource =
+      mode === 'week'
+        ? weekDays
+        : monthDays
+            .filter((d) => d.inMonth)
+            .map((d) => ({
+              ...d,
+              full:
+                WEEKDAYS_HEADER.find((h) => h.dow === d.dow)?.full ||
+                d.date.toLocaleDateString('pt-BR'),
+            }));
+
+    const periodTitle =
+      mode === 'week'
+        ? `Semana ${weekDays[0].date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} a ${weekDays[6].date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`
+        : `${MONTHS_PT[cursor.getMonth()]} ${cursor.getFullYear()}`;
 
     const lines: string[] = [
-      `📅 *Horários HP Academy — ${scopeTitle}*`,
+      `📅 *Horários HP Academy — ${periodTitle}*`,
+      `_${activeFilterSummary}_`,
       '',
     ];
 
-    for (const day of weekDays) {
-      const items = buildItemsForDay(day.dow, day.iso, printCourseFilter);
+    for (const day of daysSource) {
+      const items = buildItemsForDay(day.dow, day.iso);
       if (items.length === 0) continue;
-      lines.push(`*${day.full.toUpperCase()}*`);
+      const dateStr = day.date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+      lines.push(`*${day.full.toUpperCase()} (${dateStr})*`);
       for (const it of items) {
-        lines.push(`• ${it.startTime}–${it.endTime} | *${it.title}* (${it.subjectName}) — Prof. ${it.teacherName}`);
+        const profSuffix = it.teacherName && it.teacherName !== '—' ? ` — Prof. ${it.teacherName}` : '';
+        lines.push(`• ${it.startTime}–${it.endTime} | *${it.title}* (${it.subjectName})${profSuffix}`);
       }
       lines.push('');
     }
 
-    if (lines.length <= 2) {
-      lines.push('Nenhuma aula encontrada para o filtro selecionado.');
+    if (lines.length <= 3) {
+      lines.push('Nenhuma atividade encontrada para os filtros selecionados.');
     }
     lines.push('_Equipe HP Academy_');
     return lines.join('\n');
@@ -910,20 +940,32 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
 
   return (
     <div className="space-y-4">
-      {/* Topbar: Esquerda (Imprimir PDF + Semana/Mês + Filtros Cascata) | Direita (Navegação) */}
+      {/* Topbar: Esquerda (Imprimir direto + WhatsApp + Semana/Mês + Filtros Cascata) | Direita (Navegação) */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Botão Imprimir / PDF (à esquerda dos seletores Semana/Mês) */}
+          {/* Ação direta 1: Imprimir / PDF do que está filtrado na tela */}
           <button
             type="button"
-            onClick={() => {
-              setScheduleWaFeedback(null);
-              setPrintModalOpen(true);
-            }}
+            onClick={() => window.print()}
+            title="Imprimir ou baixar em PDF exatamente o que está filtrado na tela"
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#d0d9e6] bg-white hover:border-[#012d63] text-[#012d63] px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5 text-[#eb5b29]" />
             Imprimir / PDF
+          </button>
+
+          {/* Ação direta 2: Enviar no WhatsApp a grade filtrada na tela */}
+          <button
+            type="button"
+            onClick={() => {
+              setScheduleWaFeedback(null);
+              setWaModalOpen(true);
+            }}
+            title="Enviar no WhatsApp exatamente a grade filtrada na tela"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#d0d9e6] bg-white hover:border-emerald-600 text-emerald-700 px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            <Send className="h-3.5 w-3.5" />
+            WhatsApp
           </button>
 
           {/* Seletor Semana | Mês */}
@@ -1849,59 +1891,36 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
       )}
 
       {/* =================================================================== */}
-      {/* MODAL IMPRIMIR PDF + ENVIAR GRADE NO WHATSAPP                       */}
+      {/* MODAL ENXUTO: ENVIAR GRADE FILTRADA NO WHATSAPP                     */}
       {/* =================================================================== */}
-      {printModalOpen && (
+      {waModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/40 backdrop-blur-[1.5px] animate-modal-backdrop">
           <div className="w-full max-w-lg rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter">
             <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
               <div className="flex items-center gap-2 text-sm font-bold text-[#012d63]">
-                <Printer className="h-4 w-4 text-[#eb5b29]" />
-                Imprimir / Enviar Calendário
+                <Send className="h-4 w-4 text-emerald-600" />
+                Enviar Grade no WhatsApp
               </div>
               <button
                 type="button"
-                onClick={() => setPrintModalOpen(false)}
+                onClick={() => setWaModalOpen(false)}
                 className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
-                Escolher Curso / Escopo da Grade
-              </label>
-              <select
-                value={printCourseFilter}
-                onChange={(e) => setPrintCourseFilter(e.target.value)}
-                className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-bold text-[#012d63]"
-              >
-                <option value="ALL">Todos os cursos</option>
-                <option value="SSA_ALL">SSA (1, 2 e 3 juntos)</option>
-                {programCourses.map((pc) => (
-                  <option key={pc.code} value={pc.code}>
-                    {pc.name}
-                  </option>
-                ))}
-              </select>
+            {/* Resumo automático do que será enviado (WYSIWYG) */}
+            <div className="rounded-xl bg-[#f6f7f9] border border-[#d8e0ec] px-3.5 py-2.5 text-xs space-y-0.5">
+              <p className="font-bold text-[#012d63]">
+                Visão: {mode === 'week' ? `Semana (${weekLabel})` : `${MONTHS_PT[cursor.getMonth()]} ${cursor.getFullYear()}`}
+              </p>
+              <p className="text-[#5a6577]">
+                Filtros ativos: <strong className="text-[#0f1f38]">{activeFilterSummary}</strong>
+              </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white py-2.5 text-xs font-bold cursor-pointer transition-colors"
-            >
-              <Printer className="h-4 w-4" />
-              Baixar / Imprimir PDF
-            </button>
-
-            {/* Enviar no WhatsApp (Aluno cadastrado ou Número livre) */}
-            <div className="pt-3 border-t border-[#e5e9f0] space-y-3">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
-                Ou enviar grade no WhatsApp
-              </p>
-
+            <div className="space-y-3">
               <div className="relative">
                 <Search className="h-3.5 w-3.5 text-[#8a94a6] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -1976,27 +1995,34 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
         </div>
       )}
 
-      {/* Folha oculta de Impressão A4 limpa (visível apenas no @media print) */}
+      {/* Folha oculta de Impressão A4 limpa — 100% fiel ao que está filtrado na tela */}
       <div className="hidden print:block calendar-print-sheet p-4">
         <div className="flex items-center justify-between border-b-2 border-[#012d63] pb-3 mb-4">
           <div>
             <h1 className="text-lg font-extrabold text-[#012d63]">HP Academy — Grade de Horários</h1>
             <p className="text-xs text-[#5a6577]">
-              Escopo:{' '}
-              {printCourseFilter === 'ALL'
-                ? 'Todos os Cursos'
-                : printCourseFilter === 'SSA_ALL'
-                  ? 'SSA (1, 2 e 3)'
-                  : getCourseLabel(printCourseFilter)}{' '}
-              • Semana {weekLabel}
+              {mode === 'week'
+                ? `Semana ${weekLabel}`
+                : `${MONTHS_PT[cursor.getMonth()]} ${cursor.getFullYear()}`}{' '}
+              • {activeFilterSummary}
             </p>
           </div>
           <span className="text-xs font-bold text-[#012d63]">hpacademy.com.br</span>
         </div>
 
         <div className="grid grid-cols-1 gap-3">
-          {weekDays.map((day) => {
-            const items = buildItemsForDay(day.dow, day.iso, printCourseFilter);
+          {(mode === 'week'
+            ? weekDays
+            : monthDays
+                .filter((d) => d.inMonth)
+                .map((d) => ({
+                  ...d,
+                  full:
+                    WEEKDAYS_HEADER.find((h) => h.dow === d.dow)?.full ||
+                    d.date.toLocaleDateString('pt-BR'),
+                }))
+          ).map((day) => {
+            const items = buildItemsForDay(day.dow, day.iso);
             if (items.length === 0) return null;
             return (
               <div key={`print-${day.iso}`} className="border border-[#d0d9e6] rounded-xl p-3">
@@ -2009,7 +2035,9 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
                       <span className="font-bold text-[#0f1f38]">
                         {it.startTime} – {it.endTime} • {it.title} ({it.subjectName})
                       </span>
-                      <span className="text-[#5a6577]">Prof. {it.teacherName}</span>
+                      <span className="text-[#5a6577]">
+                        {it.teacherName && it.teacherName !== '—' ? `Prof. ${it.teacherName}` : it.courseLabel}
+                      </span>
                     </div>
                   ))}
                 </div>
