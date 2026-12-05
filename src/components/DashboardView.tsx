@@ -2,14 +2,18 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
-  Download,
+  FileDown,
   Loader2,
+  Maximize2,
   MessageCircle,
   School as SchoolIcon,
+  TrendingDown,
   X,
 } from 'lucide-react';
 import { admDb } from '../services/supabaseClient';
 import type {
+  ChurnEvent,
+  ChurnReason,
   Course,
   Enrollment,
   Installment,
@@ -20,6 +24,7 @@ import type {
   TeacherRentPayment,
 } from '../types/database.types';
 import { formatCurrencyBr, MONTHS_SHORT } from '../utils/format';
+import { AppModal } from './AppModal';
 
 interface InstallmentItemRow {
   installment_id: string;
@@ -41,37 +46,48 @@ export function DashboardView() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [schools, setSchools] = useState<School[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
+  const [churnEvents, setChurnEvents] = useState<ChurnEvent[]>([]);
+  const [churnReasons, setChurnReasons] = useState<ChurnReason[]>([]);
 
   const [partnerSubjectFilter, setPartnerSubjectFilter] = useState<string>('ALL');
-  const [activeModal, setActiveModal] = useState<null | 'delinquent' | 'scholarship' | 'schools'>(
-    null
-  );
+  const [activeModal, setActiveModal] = useState<
+    null | 'delinquent' | 'scholarship' | 'schools' | 'churn'
+  >(null);
+  const [zoomChart, setZoomChart] = useState<null | 'hp' | 'partner'>(null);
 
   useEffect(() => {
     let active = true;
     async function loadDashboard() {
       setLoading(true);
-      const [stuRes, enrRes, instRes, rentRes, subRes, crsRes, schRes, teaRes] = await Promise.all([
-        admDb().from('students').select('*'),
-        admDb()
-          .from('enrollments')
-          .select('*')
-          .eq('academic_year', academicYear)
-          .eq('status', 'active'),
-        admDb()
-          .from('installments')
-          .select('*')
-          .eq('academic_year', academicYear)
-          .neq('status', 'cancelled'),
-        admDb()
-          .from('teacher_rent_payments')
-          .select('*')
-          .eq('academic_year', academicYear),
-        admDb().from('subjects').select('*').eq('active', true).order('position'),
-        admDb().from('courses').select('*'),
-        admDb().from('schools').select('*'),
-        admDb().from('teachers').select('*').eq('active', true),
-      ]);
+      const [stuRes, enrRes, instRes, rentRes, subRes, crsRes, schRes, teaRes, churnEvRes, churnReasonRes] =
+        await Promise.all([
+          admDb().from('students').select('*'),
+          admDb()
+            .from('enrollments')
+            .select('*')
+            .eq('academic_year', academicYear)
+            .eq('status', 'active'),
+          admDb()
+            .from('installments')
+            .select('*')
+            .eq('academic_year', academicYear)
+            .neq('status', 'cancelled'),
+          admDb()
+            .from('teacher_rent_payments')
+            .select('*')
+            .eq('academic_year', academicYear),
+          admDb().from('subjects').select('*').eq('active', true).order('position'),
+          admDb().from('courses').select('*'),
+          admDb().from('schools').select('*'),
+          admDb().from('teachers').select('*').eq('active', true),
+          admDb()
+            .from('churn_events')
+            .select('*')
+            .eq('event_type', 'cancelled')
+            .gte('effective_date', `${academicYear}-01-01`)
+            .lte('effective_date', `${academicYear}-12-31`),
+          admDb().from('churn_reasons').select('*'),
+        ]);
 
       if (!active) return;
 
@@ -84,6 +100,8 @@ export function DashboardView() {
       setCourses((crsRes.data ?? []) as Course[]);
       setSchools((schRes.data ?? []) as School[]);
       setTeachers((teaRes.data ?? []) as Teacher[]);
+      setChurnEvents((churnEvRes.data ?? []) as ChurnEvent[]);
+      setChurnReasons((churnReasonRes.data ?? []) as ChurnReason[]);
 
       const ssaPaidIds = instList
         .filter((i) => i.billing_scope === 'SSA' && i.status === 'paid')
@@ -301,47 +319,49 @@ export function DashboardView() {
       .sort((a, b) => b.count - a.count);
   }, [students, schoolMap]);
 
-  function handleDownloadCsv() {
-    const lines: string[] = [];
-    lines.push(`HP ACADEMY ADM - RELATORIO DASHBOARD (${academicYear})`);
-    lines.push('');
-    lines.push('RESUMO GERAL;VALOR');
-    lines.push(`Total de Alunos Ativos;${headerCounts.totalStudents}`);
-    lines.push(`Alunos ENEM;${headerCounts.enem}`);
-    lines.push(`Alunos SSA;${headerCounts.ssa}`);
-    lines.push(`Total de Matriculas;${headerCounts.totalEnrollments}`);
-    lines.push(`Faturamento Real HP (${academicYear});${hpSummary.totalRevenue.toFixed(2)}`);
-    lines.push(`Alugueis Recebidos (${academicYear});${hpSummary.totalRent.toFixed(2)}`);
-    lines.push(`Repasse SSA Integral / Mes;${hpSummary.monthlySsaPayoutEstimate.toFixed(2)}`);
-    lines.push('');
-    lines.push('MES;FATURAMENTO REAL HP (R$);ALUNOS SSA;ESTIMATIVA PARCEIROS (R$);ALUNOS PARCEIROS');
-    hpMonthlySeries.forEach((hp, idx) => {
-      const p = partnerMonthlySeries[idx];
-      lines.push(
-        `${hp.label};${hp.revenue.toFixed(2)};${hp.students};${(p?.revenue ?? 0).toFixed(2)};${p?.students ?? 0}`
-      );
-    });
-    lines.push('');
-    lines.push('INADIMPLENTES;PENDENCIAS;TOTAL EM ABERTO (R$)');
-    delinquents.forEach((d) => {
-      lines.push(
-        `"${d.student.full_name.replace(/"/g, '""')}";"${d.labels.join(', ')}";${d.totalDue.toFixed(2)}`
-      );
-    });
-    lines.push('');
-    lines.push('RANKING ESCOLAS DE ORIGEM;ALUNOS');
-    schoolRanking.forEach((sc) => {
-      lines.push(`"${sc.name.replace(/"/g, '""')}";${sc.count}`);
-    });
+  // 8. Churn Rate & Ranking de Motivos de Cancelamento
+  const churnSummary = useMemo(() => {
+    const reasonMap = new Map(churnReasons.map((r) => [r.id, r.name]));
+    const activeCount = students.filter((s) => s.active).length;
 
-    const csv = '\uFEFF' + lines.join('\r\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `dashboard-hp-academy-${academicYear}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    // Conta eventos de cancelamento registrados em churn_events; fallback para alunos inativos caso ainda não haja evento
+    const totalCancelled =
+      churnEvents.length > 0
+        ? churnEvents.length
+        : students.filter((s) => !s.active).length;
+
+    const base = activeCount + totalCancelled;
+    const ratePct = base > 0 ? Number(((totalCancelled / base) * 100).toFixed(1)) : 0;
+
+    const counts = new Map<string, number>();
+    if (churnEvents.length > 0) {
+      for (const ev of churnEvents) {
+        const label = ev.reason_id ? reasonMap.get(ev.reason_id) || 'Outro motivo' : 'Não informado';
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    } else {
+      for (const s of students) {
+        if (s.active) continue;
+        const label = s.last_churn_reason_id
+          ? reasonMap.get(s.last_churn_reason_id) || 'Outro motivo'
+          : 'Não informado';
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    }
+
+    const ranking = Array.from(counts.entries())
+      .map(([name, count]) => ({
+        name,
+        count,
+        pct: totalCancelled > 0 ? Math.round((count / totalCancelled) * 100) : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    return { totalCancelled, ratePct, ranking };
+  }, [churnEvents, churnReasons, students]);
+
+  function handlePrintPdf() {
+    window.print();
   }
 
   if (loading) {
@@ -384,18 +404,18 @@ export function DashboardView() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={handleDownloadCsv}
-            title="Baixar relatório do Dashboard em CSV (Excel)"
+            onClick={handlePrintPdf}
+            title="Exportar relatório do Dashboard em PDF (1 folha A4)"
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer"
           >
-            <Download className="h-3.5 w-3.5" />
-            Download
+            <FileDown className="h-3.5 w-3.5" />
+            PDF (A4)
           </button>
 
           <select
             value={academicYear}
             onChange={(e) => setAcademicYear(Number(e.target.value))}
-            className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-1.5 text-xs font-bold text-[#012d63]"
+            className="rounded-lg border border-[#d0d9e6] bg-white px-3 py-1.5 text-xs font-bold text-[#012d63]"
           >
             {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
               <option key={y} value={y}>
@@ -406,34 +426,34 @@ export function DashboardView() {
         </div>
       </div>
 
-      {/* KPIs rápidos do Caixa Real HP */}
+      {/* KPIs rápidos do Caixa Real HP — Azul chapado para contraste e hierarquia */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-2xl border border-[#e5e9f0] bg-white p-4">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
+        <div className="rounded-2xl border border-[#012d63] bg-[#012d63] p-4 text-white">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-white/75">
             Faturamento Real HP ({academicYear})
           </p>
-          <p className="text-xl font-bold text-[#012d63] mt-1">
+          <p className="text-2xl font-extrabold text-white mt-1">
             {formatCurrencyBr(hpSummary.totalRevenue)}
           </p>
-          <p className="text-[11px] text-[#8a94a6] mt-0.5">SSA recebido + Aluguéis recebidos</p>
+          <p className="text-[11px] text-white/70 mt-0.5">SSA recebido + Aluguéis recebidos</p>
         </div>
-        <div className="rounded-2xl border border-[#e5e9f0] bg-white p-4">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
+        <div className="rounded-2xl border border-[#012d63] bg-[#012d63] p-4 text-white">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-white/75">
             Aluguéis Recebidos ({academicYear})
           </p>
-          <p className="text-xl font-bold text-emerald-600 mt-1">
+          <p className="text-2xl font-extrabold text-emerald-300 mt-1">
             {formatCurrencyBr(hpSummary.totalRent)}
           </p>
-          <p className="text-[11px] text-[#8a94a6] mt-0.5">Sem retenção (controle separado)</p>
+          <p className="text-[11px] text-white/70 mt-0.5">Sem retenção (controle separado)</p>
         </div>
-        <div className="rounded-2xl border border-[#e5e9f0] bg-white p-4">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
+        <div className="rounded-2xl border border-[#012d63] bg-[#012d63] p-4 text-white">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-white/75">
             Repasse SSA Integral / Mês
           </p>
-          <p className="text-xl font-bold text-[#eb5b29] mt-1">
+          <p className="text-2xl font-extrabold text-[#ff966f] mt-1">
             {formatCurrencyBr(hpSummary.monthlySsaPayoutEstimate)}
           </p>
-          <p className="text-[11px] text-[#8a94a6] mt-0.5">
+          <p className="text-[11px] text-white/70 mt-0.5">
             {hpSummary.activeSsaEnrollments} matrículas SSA ativas
           </p>
         </div>
@@ -442,9 +462,9 @@ export function DashboardView() {
       {/* Grid Principal: Gráficos à esquerda (8 cols) + Pizza/Cards à direita (4 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-8 space-y-5">
-          {/* Bloco 1: Faturamento Mês a Mês HP (sem ENEM) */}
-          <section className="rounded-2xl border border-[#e5e9f0] bg-white p-4 space-y-3">
-            <div className="flex items-center justify-between">
+          {/* Bloco 1: Faturamento Mês a Mês HP (clicável para Zoom) */}
+          <section className="hp-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
                   Faturamento Mês a Mês HP (Sem ENEM)
@@ -453,15 +473,27 @@ export function DashboardView() {
                   Caixa real: mensalidades/matrículas SSA pagas + aluguel recebido
                 </p>
               </div>
-              <span className="rounded-full bg-[#012d63]/8 px-2.5 py-0.5 text-[10px] font-bold text-[#012d63]">
-                Caixa Real HP
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-[#012d63]/8 px-2.5 py-0.5 text-[10px] font-bold text-[#012d63]">
+                  Caixa Real HP
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setZoomChart('hp')}
+                  title="Ampliar gráfico"
+                  className="p-1.5 rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] hover:border-[#012d63] text-[#012d63] transition-colors cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-            <ComboBarLineChart data={hpMonthlySeries} barColor="#eb5b29" lineColor="#012d63" />
+            <div onClick={() => setZoomChart('hp')} className="cursor-zoom-in">
+              <ComboBarLineChart data={hpMonthlySeries} barColor="#eb5b29" lineColor="#012d63" />
+            </div>
           </section>
 
-          {/* Bloco 2: Estimativa dos Cursos Parceiros (ENEM + Particular) */}
-          <section className="rounded-2xl border border-[#e5e9f0] bg-white p-4 space-y-3">
+          {/* Bloco 2: Estimativa dos Cursos Parceiros (clicável para Zoom) */}
+          <section className="hp-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
@@ -472,14 +504,14 @@ export function DashboardView() {
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setPartnerSubjectFilter('ALL')}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border transition-all cursor-pointer ${
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border transition-colors cursor-pointer ${
                     partnerSubjectFilter === 'ALL'
                       ? 'bg-[#012d63] text-white border-[#012d63]'
-                      : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0]'
+                      : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6]'
                   }`}
                 >
                   TODAS
@@ -489,26 +521,36 @@ export function DashboardView() {
                     key={sub.id}
                     type="button"
                     onClick={() => setPartnerSubjectFilter(sub.id)}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border transition-all cursor-pointer ${
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border transition-colors cursor-pointer ${
                       partnerSubjectFilter === sub.id
                         ? 'bg-[#012d63] text-white border-[#012d63]'
-                        : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0]'
+                        : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6]'
                     }`}
                   >
                     {sub.code}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setZoomChart('partner')}
+                  title="Ampliar gráfico"
+                  className="ml-1 p-1.5 rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] hover:border-[#012d63] text-[#012d63] transition-colors cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
 
-            <ComboBarLineChart data={partnerMonthlySeries} barColor="#012d63" lineColor="#eb5b29" />
+            <div onClick={() => setZoomChart('partner')} className="cursor-zoom-in">
+              <ComboBarLineChart data={partnerMonthlySeries} barColor="#012d63" lineColor="#eb5b29" />
+            </div>
           </section>
         </div>
 
-        {/* Coluna Direita: Pizza por Matéria + Inadimplência + Bolsistas + Ranking Origem */}
+        {/* Coluna Direita: Pizza por Matéria + Inadimplência + Churn Rate + Bolsistas + Ranking Origem */}
         <div className="lg:col-span-4 space-y-4">
           {/* Faturamento por Matéria (Acumulado SSA) */}
-          <section className="rounded-2xl border border-[#e5e9f0] bg-white p-4 space-y-3">
+          <section className="hp-card p-4 space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
               Faturamento SSA por Matéria (Acumulado)
             </h3>
@@ -540,12 +582,12 @@ export function DashboardView() {
             )}
           </section>
 
-          {/* Cards Clicáveis: Inadimplência & Bolsistas */}
+          {/* Cards Clicáveis: Inadimplência, Churn Rate & Bolsistas */}
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
               onClick={() => setActiveModal('delinquent')}
-              className="text-left rounded-2xl border border-[#e5e9f0] hover:border-red-300 bg-white p-3.5 transition-all cursor-pointer"
+              className="text-left hp-card hover:border-red-300 p-3.5 transition-colors cursor-pointer"
             >
               <div className="flex items-center gap-1.5 text-red-600 mb-1">
                 <AlertTriangle className="h-4 w-4" />
@@ -558,7 +600,7 @@ export function DashboardView() {
             <button
               type="button"
               onClick={() => setActiveModal('scholarship')}
-              className="text-left rounded-2xl border border-[#e5e9f0] hover:border-[#012d63]/40 bg-white p-3.5 transition-all cursor-pointer"
+              className="text-left hp-card hover:border-[#012d63]/50 p-3.5 transition-colors cursor-pointer"
             >
               <div className="flex items-center gap-1.5 text-[#012d63] mb-1">
                 <Award className="h-4 w-4 text-[#eb5b29]" />
@@ -567,13 +609,37 @@ export function DashboardView() {
               <p className="text-lg font-bold text-[#0f1f38]">{scholarships.length} alunos</p>
               <p className="text-[10px] text-[#8a94a6] mt-0.5">Ver descontos</p>
             </button>
+
+            {/* Card Churn Rate */}
+            <button
+              type="button"
+              onClick={() => setActiveModal('churn')}
+              className="col-span-2 text-left hp-card hover:border-amber-400 p-3.5 transition-colors cursor-pointer flex items-center justify-between gap-2"
+            >
+              <div>
+                <div className="flex items-center gap-1.5 text-amber-700 mb-0.5">
+                  <TrendingDown className="h-4 w-4" />
+                  <span className="text-[11px] font-bold uppercase">Churn Rate ({academicYear})</span>
+                </div>
+                <p className="text-lg font-bold text-[#0f1f38]">
+                  {churnSummary.ratePct}%{' '}
+                  <span className="text-xs font-semibold text-[#5a6577]">
+                    ({churnSummary.totalCancelled}{' '}
+                    {churnSummary.totalCancelled === 1 ? 'cancelamento' : 'cancelamentos'})
+                  </span>
+                </p>
+              </div>
+              <span className="text-[10px] font-bold text-[#012d63] rounded-lg bg-[#f6f7f9] border border-[#d0d9e6] px-2.5 py-1 shrink-0">
+                Ver motivos
+              </span>
+            </button>
           </div>
 
           {/* Ranking de Origem */}
           <button
             type="button"
             onClick={() => setActiveModal('schools')}
-            className="w-full text-left rounded-2xl border border-[#e5e9f0] hover:border-[#012d63]/40 bg-white p-4 space-y-2 transition-all cursor-pointer"
+            className="w-full text-left hp-card hover:border-[#012d63]/50 p-4 space-y-2 transition-colors cursor-pointer"
           >
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#012d63]">
@@ -602,15 +668,21 @@ export function DashboardView() {
         </div>
       </div>
 
-      {/* Modais: Inadimplência, Bolsistas e Ranking de Origem */}
-      {activeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/45 backdrop-blur-[2px]">
-          <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl border border-[#e5e9f0] max-h-[85dvh] flex flex-col">
+      {/* Modais: Inadimplência, Bolsistas, Churn e Ranking de Origem (via Portal) */}
+      <AppModal
+        open={Boolean(activeModal)}
+        onClose={() => setActiveModal(null)}
+        maxWidthClass="max-w-lg"
+      >
+        {activeModal && (
+          <div className="p-5 flex flex-col max-h-[85dvh]">
             <div className="flex items-center justify-between pb-3 border-b border-[#e5e9f0]">
               <h3 className="text-base font-bold text-[#012d63]">
                 {activeModal === 'delinquent' && `Alunos Inadimplentes (${delinquents.length})`}
                 {activeModal === 'scholarship' && `Alunos Bolsistas (${scholarships.length})`}
                 {activeModal === 'schools' && `Ranking Completo de Escolas (${schoolRanking.length})`}
+                {activeModal === 'churn' &&
+                  `Ranking de Motivos de Cancelamento (${churnSummary.totalCancelled})`}
               </h3>
               <button
                 type="button"
@@ -636,7 +708,7 @@ export function DashboardView() {
                     return (
                       <div
                         key={d.student.id}
-                        className="rounded-xl border border-[#e5e9f0] p-3 flex items-center justify-between gap-3"
+                        className="rounded-xl border border-[#d8e0ec] p-3 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-[#0f1f38] truncate">
@@ -672,7 +744,7 @@ export function DashboardView() {
                   scholarships.map((s) => (
                     <div
                       key={s.student.id}
-                      className="rounded-xl border border-[#e5e9f0] p-3 space-y-0.5"
+                      className="rounded-xl border border-[#d8e0ec] p-3 space-y-0.5"
                     >
                       <p className="text-xs font-bold text-[#012d63]">{s.student.full_name}</p>
                       <p className="text-[11px] text-[#5a6577]">{s.items.join(' · ')}</p>
@@ -684,7 +756,7 @@ export function DashboardView() {
                 schoolRanking.map((sc, idx) => (
                   <div
                     key={sc.name}
-                    className="rounded-xl border border-[#e5e9f0] px-3.5 py-2.5 flex items-center justify-between text-xs"
+                    className="rounded-xl border border-[#d8e0ec] px-3.5 py-2.5 flex items-center justify-between text-xs"
                   >
                     <span className="font-semibold text-[#0f1f38]">
                       <strong className="text-[#eb5b29] mr-2">{idx + 1}.</strong>
@@ -693,10 +765,204 @@ export function DashboardView() {
                     <span className="font-bold text-[#012d63]">{sc.count} alunos</span>
                   </div>
                 ))}
+
+              {activeModal === 'churn' &&
+                (churnSummary.ranking.length === 0 ? (
+                  <p className="text-xs text-center text-[#8a94a6] py-6">
+                    Nenhum cancelamento registrado em {academicYear}.
+                  </p>
+                ) : (
+                  churnSummary.ranking.map((item, idx) => (
+                    <div
+                      key={item.name}
+                      className="rounded-xl border border-[#d8e0ec] p-3 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#0f1f38]">
+                          <strong className="text-[#eb5b29] mr-1.5">{idx + 1}.</strong>
+                          {item.name}
+                        </span>
+                        <span className="font-bold text-[#012d63]">
+                          {item.count} ({item.pct}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-[#eef1f5] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-amber-500"
+                          style={{ width: `${Math.max(6, item.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))
+                ))}
+            </div>
+          </div>
+        )}
+      </AppModal>
+
+      {/* Modal Ampliado de Zoom para Gráficos */}
+      <AppModal
+        open={Boolean(zoomChart)}
+        onClose={() => setZoomChart(null)}
+        maxWidthClass="max-w-5xl"
+        zoom
+      >
+        {zoomChart && (
+          <div className="p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
+              <div>
+                <h3 className="text-sm font-bold uppercase tracking-wider text-[#012d63]">
+                  {zoomChart === 'hp'
+                    ? `Faturamento Mês a Mês HP (Sem ENEM) — ${academicYear}`
+                    : `Estimativa de Faturamento dos Cursos Parceiros — ${academicYear}`}
+                </h3>
+                <p className="text-xs text-[#5a6577]">
+                  {zoomChart === 'hp'
+                    ? 'Caixa real: mensalidades/matrículas SSA pagas + aluguel recebido'
+                    : 'Saúde dos professores parceiros — não entra no faturamento real do HP'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setZoomChart(null)}
+                className="p-1.5 rounded-lg text-[#8a94a6] hover:bg-[#f6f7f9] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <ComboBarLineChart
+              data={zoomChart === 'hp' ? hpMonthlySeries : partnerMonthlySeries}
+              barColor={zoomChart === 'hp' ? '#eb5b29' : '#012d63'}
+              lineColor={zoomChart === 'hp' ? '#012d63' : '#eb5b29'}
+            />
+          </div>
+        )}
+      </AppModal>
+
+      {/* =================================================================== */}
+      {/* EXPORTAÇÃO PDF A4 (1 ÚNICA FOLHA) — ORDEM EXATA SOLICITADA          */}
+      {/* =================================================================== */}
+      <div className="hidden print:block dashboard-print-sheet text-[#0f1f38] space-y-3">
+        {/* 1. Cabeçalho + Logotipo HP Academy */}
+        <div className="flex items-center justify-between border-b-2 border-[#012d63] pb-2">
+          <div className="flex items-center gap-3">
+            <img src="/assets/HPAcademy_horizontal.svg" alt="HP Academy" className="h-7 w-auto" />
+            <div>
+              <h1 className="text-sm font-extrabold text-[#012d63] uppercase">
+                Dashboard Financeiro — Ano {academicYear}
+              </h1>
+              <p className="text-[10px] text-[#5a6577]">
+                Alunos Ativos: <strong>{headerCounts.totalStudents}</strong> | ENEM:{' '}
+                <strong>{headerCounts.enem}</strong> | SSA: <strong>{headerCounts.ssa}</strong> |
+                Matrículas: <strong>{headerCounts.totalEnrollments}</strong>
+              </p>
+            </div>
+          </div>
+          <span className="text-[10px] text-[#5a6577]">
+            Emitido em {new Date().toLocaleDateString('pt-BR')}
+          </span>
+        </div>
+
+        {/* 2. Linha com os 3 cards de faturamento (azul chapado) */}
+        <div className="grid grid-cols-3 gap-2.5">
+          <div className="rounded-xl bg-[#012d63] text-white p-3">
+            <p className="text-[9px] font-bold uppercase text-white/75">
+              Faturamento Real HP ({academicYear})
+            </p>
+            <p className="text-base font-extrabold mt-0.5">
+              {formatCurrencyBr(hpSummary.totalRevenue)}
+            </p>
+            <p className="text-[9px] text-white/70">SSA recebido + Aluguéis</p>
+          </div>
+          <div className="rounded-xl bg-[#012d63] text-white p-3">
+            <p className="text-[9px] font-bold uppercase text-white/75">
+              Aluguéis Recebidos ({academicYear})
+            </p>
+            <p className="text-base font-extrabold text-emerald-300 mt-0.5">
+              {formatCurrencyBr(hpSummary.totalRent)}
+            </p>
+            <p className="text-[9px] text-white/70">Sem retenção</p>
+          </div>
+          <div className="rounded-xl bg-[#012d63] text-white p-3">
+            <p className="text-[9px] font-bold uppercase text-white/75">
+              Repasse SSA Integral / Mês
+            </p>
+            <p className="text-base font-extrabold text-[#ff966f] mt-0.5">
+              {formatCurrencyBr(hpSummary.monthlySsaPayoutEstimate)}
+            </p>
+            <p className="text-[9px] text-white/70">
+              {hpSummary.activeSsaEnrollments} matrículas SSA ativas
+            </p>
+          </div>
+        </div>
+
+        {/* 3. Bloco com: Faturamento por matéria, Inadimplência, Churn, Bolsistas e Escolas */}
+        <div className="grid grid-cols-5 gap-2">
+          <div className="rounded-xl border border-[#d0d9e6] p-2.5">
+            <p className="text-[9px] font-bold uppercase text-[#012d63] mb-1">SSA por Matéria</p>
+            {subjectPie.slices.length === 0 ? (
+              <p className="text-[9px] text-[#8a94a6]">Sem dados</p>
+            ) : (
+              <div className="space-y-0.5">
+                {subjectPie.slices.slice(0, 5).map((sl) => (
+                  <div key={sl.id} className="flex justify-between text-[9px]">
+                    <span className="font-semibold">{sl.code}</span>
+                    <span className="font-bold text-[#012d63]">{sl.pct}%</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[#d0d9e6] p-2.5">
+            <p className="text-[9px] font-bold uppercase text-red-600 mb-1">Inadimplência</p>
+            <p className="text-base font-extrabold text-[#0f1f38]">{delinquents.length}</p>
+            <p className="text-[9px] text-[#5a6577]">aluno(s) em aberto</p>
+          </div>
+
+          <div className="rounded-xl border border-[#d0d9e6] p-2.5">
+            <p className="text-[9px] font-bold uppercase text-amber-700 mb-1">Churn Rate</p>
+            <p className="text-base font-extrabold text-[#0f1f38]">{churnSummary.ratePct}%</p>
+            <p className="text-[9px] text-[#5a6577]">{churnSummary.totalCancelled} cancel.</p>
+          </div>
+
+          <div className="rounded-xl border border-[#d0d9e6] p-2.5">
+            <p className="text-[9px] font-bold uppercase text-[#012d63] mb-1">Bolsistas</p>
+            <p className="text-base font-extrabold text-[#0f1f38]">{scholarships.length}</p>
+            <p className="text-[9px] text-[#5a6577]">com desconto</p>
+          </div>
+
+          <div className="rounded-xl border border-[#d0d9e6] p-2.5">
+            <p className="text-[9px] font-bold uppercase text-[#012d63] mb-1">Top Escolas</p>
+            <div className="space-y-0.5">
+              {schoolRanking.slice(0, 3).map((sc, i) => (
+                <div key={sc.name} className="flex justify-between text-[9px] gap-1">
+                  <span className="truncate">
+                    {i + 1}. {sc.name}
+                  </span>
+                  <strong>{sc.count}</strong>
+                </div>
+              ))}
             </div>
           </div>
         </div>
-      )}
+
+        {/* 4. Gráfico de barras de Faturamento mês a mês */}
+        <div className="rounded-xl border border-[#d0d9e6] p-2.5">
+          <p className="text-[10px] font-bold uppercase text-[#012d63] mb-1">
+            Faturamento Mês a Mês HP (Sem ENEM)
+          </p>
+          <ComboBarLineChart data={hpMonthlySeries} barColor="#eb5b29" lineColor="#012d63" />
+        </div>
+
+        {/* 5. Gráfico de Estimativa dos parceiros */}
+        <div className="rounded-xl border border-[#d0d9e6] p-2.5">
+          <p className="text-[10px] font-bold uppercase text-[#012d63] mb-1">
+            Estimativa de Faturamento dos Cursos Parceiros (ENEM + Particular)
+          </p>
+          <ComboBarLineChart data={partnerMonthlySeries} barColor="#012d63" lineColor="#eb5b29" />
+        </div>
+      </div>
     </div>
   );
 }

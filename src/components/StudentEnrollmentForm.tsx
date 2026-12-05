@@ -32,6 +32,7 @@ import type {
   Modality,
   PedagogicalEvaluation,
   PrivateLessonCharge,
+  ProgramCourse,
   Reservation,
   School,
   Student,
@@ -51,6 +52,8 @@ import {
   MONTHS_SHORT,
   normalizePhoneToDb,
 } from '../utils/format';
+import { AppModal } from './AppModal';
+import { UnsavedChangesModal } from './UnsavedChangesModal';
 
 interface StudentEnrollmentFormProps {
   studentId: string | 'new';
@@ -89,6 +92,7 @@ export function StudentEnrollmentForm({
   const [schools, setSchools] = useState<School[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
+  const [programCourses, setProgramCourses] = useState<ProgramCourse[]>([]);
   const [courseTeachers, setCourseTeachers] = useState<CourseTeacher[]>([]);
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [comboRules, setComboRules] = useState<ComboRule[]>([]);
@@ -156,6 +160,7 @@ export function StudentEnrollmentForm({
 
   // Dirty State
   const [formDirty, setFormDirty] = useState(false);
+  const [confirmBackOpen, setConfirmBackOpen] = useState(false);
 
   useEffect(() => {
     onDirtyChange?.(formDirty);
@@ -165,7 +170,7 @@ export function StudentEnrollmentForm({
   useEffect(() => {
     let mounted = true;
     async function loadCatalogs() {
-      const [schRes, subRes, crsRes, ctRes, clsRes, cmbRes, teaRes, cfgRes, churnRes] =
+      const [schRes, subRes, crsRes, ctRes, clsRes, cmbRes, teaRes, cfgRes, churnRes, pcRes] =
         await Promise.all([
           admDb().from('schools').select('*').order('name'),
           admDb().from('subjects').select('*').eq('active', true).order('position'),
@@ -176,6 +181,7 @@ export function StudentEnrollmentForm({
           admDb().from('teachers').select('*'),
           admDb().from('settings').select('ssa_contract_path, ssa_contract_name').eq('id', true).maybeSingle(),
           admDb().from('churn_reasons').select('*').eq('active', true).order('position'),
+          admDb().from('program_courses').select('*').eq('active', true).order('position'),
         ]);
       if (!mounted) return;
       setSchools((schRes.data ?? []) as School[]);
@@ -186,6 +192,7 @@ export function StudentEnrollmentForm({
       setComboRules((cmbRes.data ?? []) as ComboRule[]);
       setTeachers((teaRes.data ?? []) as Teacher[]);
       setChurnReasons((churnRes.data ?? []) as ChurnReason[]);
+      setProgramCourses((pcRes.data ?? []) as ProgramCourse[]);
       if (cfgRes.data) {
         setSsaContract({
           path: cfgRes.data.ssa_contract_path || null,
@@ -444,6 +451,7 @@ export function StudentEnrollmentForm({
         },
       ];
     });
+    setFormDirty(true);
   }
 
   function updateDiscount(courseId: string, pct: number) {
@@ -451,6 +459,7 @@ export function StudentEnrollmentForm({
     setSelections((prev) =>
       prev.map((s) => (s.courseId === courseId ? { ...s, discountPct: pct } : s))
     );
+    setFormDirty(true);
   }
 
   async function handleCreateSchool() {
@@ -863,11 +872,13 @@ export function StudentEnrollmentForm({
   function handleLevelChange(val: string) {
     if (!isEditing) return;
     setPedagogicalLevel(val === '' ? '' : Number(val));
+    setFormDirty(true);
   }
 
   function handleToggleHandout() {
     if (!isEditing) return;
     setReceivedHandout((prev) => !prev);
+    setFormDirty(true);
   }
 
   async function handleToggleCardPaid(inst: Installment) {
@@ -927,7 +938,13 @@ export function StudentEnrollmentForm({
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={onBack}
+            onClick={() => {
+              if (formDirty) {
+                setConfirmBackOpen(true);
+              } else {
+                onBack();
+              }
+            }}
             className="inline-flex items-center gap-1 text-xs font-semibold text-[#5a6577] hover:text-[#012d63] cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
@@ -969,6 +986,9 @@ export function StudentEnrollmentForm({
       <form
         id="student-enrollment-form"
         onSubmit={handleSave}
+        onInput={() => {
+          if (isEditing) setFormDirty(true);
+        }}
         onChange={() => {
           if (isEditing) setFormDirty(true);
         }}
@@ -1154,88 +1174,59 @@ export function StudentEnrollmentForm({
           </div>
         </div>
 
-        {/* Seleção de Turmas Híbrida (ENEM / SSA 1-2-3 / Particular) */}
-        <div className="rounded-2xl border border-[#e5e9f0] bg-white p-3.5 space-y-3">
+        {/* Seleção de Turmas Híbrida (Cursos Dinâmicos — sem Particular) */}
+        <div className="hp-card p-4 space-y-3">
           <p className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
             Seleção de Cursos e Turmas (Suporta Híbrido)
           </p>
 
-          {/* Linha ENEM */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="w-20 text-[11px] font-bold text-[#012d63] shrink-0">ENEM</span>
-            {getOptionsForModality('ENEM').map((opt) => {
-              const selected = selections.some(
-                (s) => s.courseId === opt.courseId && s.classId === opt.classId
-              );
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  disabled={!isEditing}
-                  onClick={() => toggleSelection(opt)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-all ${
-                    selected
-                      ? 'bg-[#012d63] text-white border-[#012d63] shadow-2xs'
-                      : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0] hover:border-[#012d63]/40'
-                  } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+          {(programCourses.length > 0
+            ? programCourses
+            : [
+                { code: 'ENEM', short_name: 'ENEM', color: '#012d63' },
+                { code: 'SSA_1', short_name: 'SSA 1', color: '#eb5b29' },
+                { code: 'SSA_2', short_name: 'SSA 2', color: '#eb5b29' },
+                { code: 'SSA_3', short_name: 'SSA 3', color: '#eb5b29' },
+              ]
+          ).map((pc) => {
+            const opts = getOptionsForModality(pc.code);
+            if (opts.length === 0) return null;
+            const isSsa = pc.code.startsWith('SSA');
+            return (
+              <div key={pc.code} className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`w-24 text-[11px] font-bold shrink-0 truncate ${
+                    isSsa ? 'text-[#eb5b29]' : 'text-[#012d63]'
+                  }`}
+                  title={pc.short_name}
                 >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Linhas SSA 1, SSA 2 e SSA 3 (todas abertas, uma linha para cada, sem cortina) */}
-          {SSA_MODALITIES.map((ssaMod) => (
-            <div key={ssaMod} className="flex flex-wrap items-center gap-1.5">
-              <span className="w-20 text-[11px] font-bold text-[#eb5b29] shrink-0">
-                {ssaMod.replace('_', ' ')}
-              </span>
-              {getOptionsForModality(ssaMod).map((opt) => {
-                const selected = selections.some(
-                  (s) => s.courseId === opt.courseId && s.classId === opt.classId
-                );
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    disabled={!isEditing}
-                    onClick={() => toggleSelection(opt)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-all ${
-                      selected
-                        ? 'bg-[#eb5b29] text-white border-[#eb5b29] shadow-2xs'
-                        : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0] hover:border-[#eb5b29]/40'
-                    } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-
-          {/* Linha Particular */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="w-20 text-[11px] font-bold text-[#5a6577] shrink-0">Particular</span>
-            {getOptionsForModality('PARTICULAR').map((opt) => {
-              const selected = selections.some((s) => s.courseId === opt.courseId);
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  disabled={!isEditing}
-                  onClick={() => toggleSelection(opt)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-all ${
-                    selected
-                      ? 'bg-[#0f1f38] text-white border-[#0f1f38] shadow-2xs'
-                      : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0] hover:border-[#0f1f38]/40'
-                  } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+                  {pc.short_name}
+                </span>
+                {opts.map((opt) => {
+                  const selected = selections.some(
+                    (s) => s.courseId === opt.courseId && s.classId === opt.classId
+                  );
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      disabled={!isEditing}
+                      onClick={() => toggleSelection(opt)}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-colors ${
+                        selected
+                          ? isSsa
+                            ? 'bg-[#eb5b29] text-white border-[#eb5b29]'
+                            : 'bg-[#012d63] text-white border-[#012d63]'
+                          : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
+                      } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
 
           {/* Lista de valores com regra de combos + Bolsa/Desconto individual por matéria */}
           {pricedLines.length > 0 && (
@@ -1522,34 +1513,10 @@ export function StudentEnrollmentForm({
           </section>
         )}
 
-      {/* Última Seção da Página: EDITAR / SALVAR + ENVIAR CONTRATO + EMITIR COBRANÇA */}
-      <div className="pt-4 border-t border-[#e5e9f0] flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          {savedStudent && !isEditing && (
-            <button
-              type="button"
-              onClick={() => setIsEditing(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#012d63] text-[#012d63] hover:bg-[#012d63] hover:text-white px-4 py-2.5 text-xs font-bold uppercase transition-colors cursor-pointer"
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-              Editar
-            </button>
-          )}
-          {isEditing && (
-            <button
-              type="submit"
-              form="student-enrollment-form"
-              disabled={saving}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-5 py-2.5 text-xs font-bold uppercase shadow-md disabled:opacity-60 transition-all cursor-pointer"
-            >
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              Salvar Alterações
-            </button>
-          )}
-        </div>
-
+      {/* Última Seção da Página: Linha 1 (Enviar Contrato + Emitir Cobrança à esquerda) | Linha 2 (Editar/Salvar centralizado) */}
+      <div className="pt-4 border-t border-[#d8e0ec] space-y-4">
         {savedStudent && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-start gap-2.5">
             <button
               type="button"
               onClick={() => setContractModalOpen(true)}
@@ -1561,19 +1528,66 @@ export function StudentEnrollmentForm({
             <button
               type="button"
               onClick={() => onEmitBilling(savedStudent.id)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-5 py-2.5 text-xs font-bold uppercase tracking-wide shadow-md shadow-[#eb5b29]/25 transition-all cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-5 py-2.5 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
             >
               <Receipt className="h-3.5 w-3.5" />
               Emitir Cobrança
             </button>
           </div>
         )}
+
+        <div className="pt-4 border-t border-[#e5e9f0] flex items-center justify-center">
+          {savedStudent && !isEditing && (
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#012d63] bg-white text-[#012d63] hover:bg-[#012d63] hover:text-white px-8 py-2.5 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              Editar
+            </button>
+          )}
+          {isEditing && (
+            <button
+              type="submit"
+              form="student-enrollment-form"
+              disabled={saving}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-8 py-2.5 text-xs font-bold uppercase tracking-wide disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Salvar Alterações
+            </button>
+          )}
+        </div>
       </div>
 
+      {/* Modal de Alterações Não Salvas ao clicar em Voltar */}
+      <UnsavedChangesModal
+        open={confirmBackOpen}
+        screenLabel="Cadastro do Aluno"
+        saving={saving}
+        canSave={isEditing}
+        onSaveAndLeave={async () => {
+          setConfirmBackOpen(false);
+          const form = document.getElementById('student-enrollment-form') as HTMLFormElement | null;
+          if (form) form.requestSubmit();
+        }}
+        onDiscard={() => {
+          setConfirmBackOpen(false);
+          setFormDirty(false);
+          onBack();
+        }}
+        onContinueEditing={() => setConfirmBackOpen(false)}
+      />
+
       {/* Modal de Motivo de Cancelamento (Churn) */}
-      {churnModalOpen && savedStudent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/40 backdrop-blur-[1.5px] animate-modal-backdrop">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 border border-[#d0d9e6] space-y-4 animate-modal-enter">
+      <AppModal
+        open={Boolean(churnModalOpen && savedStudent)}
+        onClose={() => setChurnModalOpen(false)}
+        maxWidthClass="max-w-md"
+      >
+        {savedStudent && (
+          <div className="p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="h-5 w-5 text-amber-600" />
@@ -1653,13 +1667,17 @@ export function StudentEnrollmentForm({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AppModal>
 
       {/* Modal de Confirmação: Enviar Contrato(s) PDF no WhatsApp do Responsável */}
-      {contractModalOpen && savedStudent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/45 backdrop-blur-[2px]">
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-[#e5e9f0] space-y-4">
+      <AppModal
+        open={Boolean(contractModalOpen && savedStudent)}
+        onClose={() => setContractModalOpen(false)}
+        maxWidthClass="max-w-md"
+      >
+        {savedStudent && (
+          <div className="p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="h-9 w-9 rounded-xl bg-[#012d63]/10 text-[#012d63] flex items-center justify-center">
@@ -1741,8 +1759,8 @@ export function StudentEnrollmentForm({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AppModal>
     </div>
   );
 }

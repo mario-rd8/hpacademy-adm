@@ -884,6 +884,17 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             </tbody>
           </table>
         </div>
+        <div className="px-4 py-3 bg-[#f6f7f9] border-t border-[#e5e9f0] flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => persistAll()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            Salvar Combos
+          </button>
+        </div>
       </section>
 
       {/* 3. Gateways de Pagamento (Asaas + PagBank) & Parâmetros Financeiros */}
@@ -1046,6 +1057,17 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             </div>
           </div>
         </div>
+        <div className="px-4 py-3 bg-[#f6f7f9] border-t border-[#e5e9f0] flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => persistAll()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            Salvar Gateways e Parâmetros
+          </button>
+        </div>
       </section>
 
       {/* 4. OpenRouter (IA) + Regras do Agente */}
@@ -1108,6 +1130,17 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
               className="w-full rounded-xl border border-[#d0d9e6] bg-white p-3 text-xs sm:text-sm text-[#0f1f38] placeholder:text-[#8a94a6] focus:border-[#012d63] focus:outline-none"
             />
           </div>
+        </div>
+        <div className="px-4 py-3 bg-[#f6f7f9] border-t border-[#e5e9f0] flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => persistAll()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            Salvar IA e Regras
+          </button>
         </div>
       </section>
 
@@ -1238,6 +1271,17 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
               />
             </div>
           </div>
+        </div>
+        <div className="px-4 py-3 bg-[#f6f7f9] border-t border-[#e5e9f0] flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => persistAll()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            Salvar WhatsApp
+          </button>
         </div>
       </section>
 

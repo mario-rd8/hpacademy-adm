@@ -209,11 +209,16 @@
   .ata-batch-print,
   .ata-batch-print *,
   .calendar-print-sheet,
-  .calendar-print-sheet * {
+  .calendar-print-sheet *,
+  .dashboard-print-sheet,
+  .dashboard-print-sheet * {
     visibility: visible;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
-  .calendar-print-sheet {
+  .calendar-print-sheet,
+  .dashboard-print-sheet {
     position: absolute;
     left: 0;
     top: 0;

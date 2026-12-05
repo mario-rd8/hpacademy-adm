@@ -33,6 +33,8 @@ import type {
   Teacher,
 } from '../types/database.types';
 import { formatCurrencyBr, formatPhoneMask, MODALITY_LABELS } from '../utils/format';
+import { AppModal } from './AppModal';
+import { AttendanceView } from './AttendanceView';
 
 interface CalendarEventRow {
   id: string;
@@ -204,7 +206,7 @@ function layoutOverlappingItems(items: TimelineItem[]): TimelineItem[] {
   return result;
 }
 
-export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
+export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarViewProps) {
   const { user, session } = useAuth();
   const [mode, setMode] = useState<'week' | 'month'>('week');
   const [cursor, setCursor] = useState<Date>(() => new Date());
@@ -250,8 +252,14 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
-  // Modal do Dia (cabeçalho clicável)
+  // Modal do Dia (cabeçalho clicável) + Ata sobreposta (sem sair do calendário)
   const [dayModalIso, setDayModalIso] = useState<string | null>(null);
+  const [attendanceOverlay, setAttendanceOverlay] = useState<{
+    classId: string;
+    sessionDate: string;
+    mode: 'past' | 'upcoming';
+  } | null>(null);
+  const [addModalDirty, setAddModalDirty] = useState(false);
 
   // Modal Secundário "Aula Cancelada"
   const [cancelTarget, setCancelTarget] = useState<{
@@ -414,7 +422,7 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
           continue;
         }
       } else if (!overrideCourseFilter) {
-        if (selectedCourseCodes.length > 0 && !selectedCourseCodes.includes(crs.modality)) {
+        if (!selectedCourseCodes.includes(crs.modality)) {
           continue;
         }
       }
@@ -535,6 +543,7 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
     setReplacesCancellationId(extraPreset?.replacesCancellationId || null);
     setNotes('');
     setModalError(null);
+    setAddModalDirty(false);
     setAddModalOpen(true);
   }
 
@@ -555,6 +564,7 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
     setReplacesCancellationId(ev.replaces_cancellation_id || null);
     setNotes(ev.notes || '');
     setModalError(null);
+    setAddModalDirty(false);
     setAddModalOpen(true);
   }
 
@@ -671,6 +681,7 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
         }
       }
 
+      setAddModalDirty(false);
       setAddModalOpen(false);
       await loadAll();
     } catch (err) {
@@ -1016,24 +1027,36 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
 
             {filterOpen && (
               <div className="absolute left-0 mt-2 z-30 w-64 rounded-2xl border border-[#d0d9e6] bg-white p-3.5 space-y-3 animate-modal-enter">
-                <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
+                <div className="border-b border-[#e5e9f0] pb-2 space-y-1.5">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
                     Exibir no Calendário
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedCourseCodes(
-                        programCourses.length > 0
-                          ? programCourses.map((p) => p.code)
-                          : ['ENEM', 'SSA_1', 'SSA_2', 'SSA_3']
-                      );
-                      setSelectedEventTypes(ALL_EVENT_TYPES);
-                    }}
-                    className="text-[10px] font-bold text-[#eb5b29] hover:underline cursor-pointer"
-                  >
-                    Marcar todos
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCourseCodes(
+                          programCourses.length > 0
+                            ? programCourses.map((p) => p.code)
+                            : ['ENEM', 'SSA_1', 'SSA_2', 'SSA_3']
+                        );
+                        setSelectedEventTypes(ALL_EVENT_TYPES);
+                      }}
+                      className="rounded-lg bg-[#fff3ee] border border-[#f4c9b8] px-2.5 py-1 text-[10px] font-bold text-[#eb5b29] hover:bg-[#eb5b29] hover:text-white transition-colors cursor-pointer"
+                    >
+                      Marcar todos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCourseCodes([]);
+                        setSelectedEventTypes([]);
+                      }}
+                      className="rounded-lg bg-[#f6f7f9] border border-[#d0d9e6] px-2.5 py-1 text-[10px] font-bold text-[#5a6577] hover:border-[#012d63] hover:text-[#012d63] transition-colors cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                  </div>
                 </div>
 
                 {/* Cursos */}
@@ -1386,9 +1409,14 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
       {/* =================================================================== */}
       {/* MODAL DO DIA (Cabeçalho clicável: Detalhes + Aula Cancelada + Ata)  */}
       {/* =================================================================== */}
-      {dayModalInfo && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#012d63]/40 backdrop-blur-[1.5px] animate-modal-backdrop">
-          <div className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-[#d0d9e6] bg-white overflow-hidden animate-modal-enter">
+      <AppModal
+        open={Boolean(dayModalInfo)}
+        onClose={() => setDayModalIso(null)}
+        maxWidthClass="max-w-2xl"
+        zIndexClass="z-[60]"
+      >
+        {dayModalInfo && (
+          <>
             <div className="hp-card-header px-5 py-4">
               <div className="flex items-center gap-2">
                 <CalendarIcon className="h-4 w-4 text-[#eb5b29]" />
@@ -1469,18 +1497,14 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
                           Aula Cancelada
                         </button>
                       )}
-                      {item.kind === 'class' && item.classId && onOpenAttendance && (
+                      {item.kind === 'class' && item.classId && (
                         <button
                           type="button"
                           onClick={() => {
-                            const cid = item.classId!;
-                            const iso = dayModalInfo.iso;
-                            const isPast = dayModalInfo.isPast;
-                            setDayModalIso(null);
-                            onOpenAttendance({
-                              classId: cid,
-                              sessionDate: iso,
-                              mode: isPast ? 'past' : 'upcoming',
+                            setAttendanceOverlay({
+                              classId: item.classId!,
+                              sessionDate: dayModalInfo.iso,
+                              mode: dayModalInfo.isPast ? 'past' : 'upcoming',
                             });
                           }}
                           className="inline-flex items-center gap-1 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer"
@@ -1494,16 +1518,52 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
                 ))
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AppModal>
+
+      {/* =================================================================== */}
+      {/* MODAL SOBREPOSTO: ATA DE AULA (preserva 100% estado do Calendário)  */}
+      {/* =================================================================== */}
+      <AppModal
+        open={Boolean(attendanceOverlay)}
+        onClose={() => setAttendanceOverlay(null)}
+        maxWidthClass="max-w-4xl"
+        zIndexClass="z-[70]"
+      >
+        {attendanceOverlay && (
+          <>
+            <div className="hp-card-header px-5 py-3.5 shrink-0">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+                <ClipboardCheck className="h-4 w-4 text-[#eb5b29]" />
+                Ata de Aula — {new Date(`${attendanceOverlay.sessionDate}T12:00:00`).toLocaleDateString('pt-BR')}
+              </div>
+              <button
+                type="button"
+                onClick={() => setAttendanceOverlay(null)}
+                className="p-1.5 rounded-lg text-[#5a6577] hover:bg-white hover:text-[#012d63] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 bg-[#f6f7f9]">
+              <AttendanceView initialPrefill={attendanceOverlay} />
+            </div>
+          </>
+        )}
+      </AppModal>
 
       {/* =================================================================== */}
       {/* MODAL SECUNDÁRIO: AULA CANCELADA (Motivo + Aviso WhatsApp + Reposição) */}
       {/* =================================================================== */}
-      {cancelTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/45 backdrop-blur-[1.5px] animate-modal-backdrop">
-          <div className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl border border-[#d0d9e6] bg-white overflow-hidden animate-modal-enter">
+      <AppModal
+        open={Boolean(cancelTarget)}
+        onClose={() => setCancelTarget(null)}
+        maxWidthClass="max-w-lg"
+        zIndexClass="z-[70]"
+      >
+        {cancelTarget && (
+          <>
             <div className="hp-card-header px-5 py-3.5">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-red-700">
                 <Ban className="h-4 w-4" />
@@ -1641,19 +1701,28 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
                 )}
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AppModal>
 
       {/* =================================================================== */}
       {/* MODAL UNIFICADO "+ ADICIONAR"                                       */}
       {/* =================================================================== */}
-      {addModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/40 backdrop-blur-[1.5px] animate-modal-backdrop">
-          <form
-            onSubmit={handleSaveEvent}
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter"
-          >
+      <AppModal
+        open={addModalOpen}
+        onClose={() => {
+          setAddModalDirty(false);
+          setAddModalOpen(false);
+        }}
+        isDirty={addModalDirty}
+        maxWidthClass="max-w-lg"
+        zIndexClass="z-[70]"
+      >
+        <form
+          onSubmit={handleSaveEvent}
+          onChange={() => setAddModalDirty(true)}
+          className="overflow-y-auto p-5 space-y-4"
+        >
             <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
               <h3 className="text-sm font-bold text-[#012d63]">
                 {editingId ? 'Editar Evento' : 'Adicionar ao Calendário'}
@@ -1887,15 +1956,18 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
               </div>
             </div>
           </form>
-        </div>
-      )}
+      </AppModal>
 
       {/* =================================================================== */}
       {/* MODAL ENXUTO: ENVIAR GRADE FILTRADA NO WHATSAPP                     */}
       {/* =================================================================== */}
-      {waModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/40 backdrop-blur-[1.5px] animate-modal-backdrop">
-          <div className="w-full max-w-lg rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter">
+      <AppModal
+        open={waModalOpen}
+        onClose={() => setWaModalOpen(false)}
+        maxWidthClass="max-w-lg"
+        zIndexClass="z-[70]"
+      >
+        <div className="p-5 space-y-4 overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
               <div className="flex items-center gap-2 text-sm font-bold text-[#012d63]">
                 <Send className="h-4 w-4 text-emerald-600" />
@@ -1992,8 +2064,7 @@ export function CalendarView({ onOpenAttendance }: CalendarViewProps) {
               )}
             </div>
           </div>
-        </div>
-      )}
+      </AppModal>
 
       {/* Folha oculta de Impressão A4 limpa — 100% fiel ao que está filtrado na tela */}
       <div className="hidden print:block calendar-print-sheet p-4">

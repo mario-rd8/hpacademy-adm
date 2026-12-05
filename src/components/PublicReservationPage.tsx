@@ -544,38 +544,6 @@ export function PublicReservationPage({ token }: PublicReservationPageProps) {
                 </div>
               </div>
 
-              {/* Particular */}
-              <div className="rounded-2xl border border-[#0f1f38]/15 bg-[#f6f7f9]/80 p-3.5 space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center rounded-lg bg-[#0f1f38] px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-white">
-                    Particular
-                  </span>
-                  <span className="text-[11px] font-medium text-[#5a6577]">
-                    Aulas individuais sob demanda
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {getOptionsForModality('PARTICULAR').map((opt) => {
-                    const selected = selections.some((s) => s.course_id === opt.course_id);
-                    return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={() => toggleCourse(opt)}
-                        className={`rounded-xl px-3 py-2 text-xs font-bold border transition-all cursor-pointer inline-flex items-center gap-1.5 ${
-                          selected
-                            ? 'bg-[#0f1f38] text-white border-[#0f1f38] shadow-sm'
-                            : 'bg-[#f6f7f9] text-[#0f1f38] border-[#e5e9f0] hover:border-[#0f1f38]/40'
-                        }`}
-                      >
-                        {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
-                        {opt.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
               {selections.length > 0 && (
                 <div className="rounded-xl bg-[#012d63]/5 border border-[#012d63]/15 px-3.5 py-2.5 text-xs text-[#012d63]">
                   <strong>Selecionados ({selections.length}):</strong>{' '}

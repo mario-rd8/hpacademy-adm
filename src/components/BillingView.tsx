@@ -27,6 +27,15 @@ import type {
 } from '../types/database.types';
 import { formatCurrencyBr, formatPhoneMask, MODALITY_LABELS, MONTHS_SHORT } from '../utils/format';
 import { generatePixBrCode, generatePixQrDataUrl } from '../utils/pixBrCode';
+import { AppModal } from './AppModal';
+
+function normalizeSearchText(str: string): string {
+  return (str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
 
 interface BillingViewProps {
   initialStudentId?: string | null;
@@ -288,7 +297,7 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     [installments, partnerEnrollmentId, partnerMonth]
   );
 
-  // Auto-preenche valor líquido (já com desconto aplicado!) e mensagem formatada ENEM
+  // 1. Auto-preenche valor líquido (já com desconto aplicado) quando muda aluno/matrícula/mês
   useEffect(() => {
     if (!selectedStudent || !selectedPartnerEnrollment) return;
 
@@ -303,10 +312,19 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     } else {
       setPartnerAmount('');
     }
+  }, [selectedStudent, selectedPartnerEnrollment, partnerInstallment, partnerMonth]);
+
+  // 2. Regenera automaticamente a mensagem WhatsApp ENEM sempre que o valor (ou matéria/mês) mudar
+  useEffect(() => {
+    if (!selectedStudent || !selectedPartnerEnrollment) return;
+
+    const parsedAmount = Number.parseFloat(partnerAmount.replace(',', '.'));
+    const safeAmount = Number.isFinite(parsedAmount) && parsedAmount >= 0 ? parsedAmount : 0;
 
     const crs = courseMap.get(selectedPartnerEnrollment.course_id);
     const sub = crs ? subjectMap.get(crs.subject_id) : null;
-    const modLabel = MODALITY_LABELS[selectedPartnerEnrollment.modality] || selectedPartnerEnrollment.modality;
+    const modLabel =
+      MODALITY_LABELS[selectedPartnerEnrollment.modality] || selectedPartnerEnrollment.modality;
     const monthLabel =
       partnerMonth === 0
         ? `Taxa de Matrícula ${academicYear}`
@@ -318,14 +336,14 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
         studentName: selectedStudent.full_name,
         subjectLabel: `${modLabel} — ${sub?.name || 'Matéria'}`,
         monthLabel,
-        amount: amountNum || 0,
+        amount: safeAmount,
         teacherName: autoPartnerTeacher?.full_name || 'Professor(a)',
       })
     );
   }, [
     selectedStudent,
     selectedPartnerEnrollment,
-    partnerInstallment,
+    partnerAmount,
     partnerMonth,
     academicYear,
     courseMap,
@@ -334,12 +352,15 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
   ]);
 
   const filteredStudents = useMemo(() => {
-    const q = studentSearch.toLowerCase().trim();
+    const q = normalizeSearchText(studentSearch);
     if (!q) return students;
     return students.filter(
       (s) =>
-        s.full_name.toLowerCase().includes(q) ||
-        s.registration_number.toLowerCase().includes(q)
+        normalizeSearchText(s.full_name).includes(q) ||
+        normalizeSearchText(s.registration_number).includes(q) ||
+        normalizeSearchText(s.guardian_name || '').includes(q) ||
+        (s.whatsapp || '').includes(q) ||
+        (s.guardian_whatsapp || '').includes(q)
     );
   }, [students, studentSearch]);
 
@@ -677,10 +698,55 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
               type="text"
               value={studentSearch}
               onChange={(e) => setStudentSearch(e.target.value)}
-              placeholder="Filtrar aluno por nome ou matrícula..."
-              className="w-full rounded-xl border border-[#d0d9e6] bg-white pl-9 pr-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+              placeholder="Pesquisar aluno por nome, matrícula ou responsável..."
+              className="w-full rounded-xl border border-[#d0d9e6] bg-white pl-9 pr-9 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
             />
+            {studentSearch && (
+              <button
+                type="button"
+                onClick={() => setStudentSearch('')}
+                title="Limpar pesquisa"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
+
+          {/* Lista interativa de resultados ao digitar */}
+          {studentSearch.trim().length > 0 && (
+            <div className="rounded-xl border border-[#d0d9e6] bg-white divide-y divide-[#e5e9f0] max-h-48 overflow-y-auto">
+              {filteredStudents.length === 0 ? (
+                <p className="px-3.5 py-3 text-xs text-[#8a94a6] text-center">
+                  Nenhum aluno encontrado para &ldquo;{studentSearch}&rdquo;.
+                </p>
+              ) : (
+                filteredStudents.slice(0, 12).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedStudentId(s.id);
+                      setStudentSearch('');
+                    }}
+                    className={`w-full px-3.5 py-2.5 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      s.id === selectedStudentId
+                        ? 'bg-[#012d63]/8 text-[#012d63] font-bold'
+                        : 'hover:bg-[#f6f7f9] text-[#0f1f38]'
+                    }`}
+                  >
+                    <span className="font-semibold truncate">
+                      {s.full_name}{' '}
+                      <span className="text-[10px] text-[#8a94a6]">(#{s.registration_number})</span>
+                    </span>
+                    <span className="text-[11px] text-[#5a6577] shrink-0">
+                      {formatPhoneMask(s.guardian_whatsapp || s.whatsapp || '')}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
 
           <select
             value={selectedStudentId}
@@ -688,7 +754,7 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
             className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2.5 text-sm font-semibold text-[#012d63] focus:border-[#012d63] focus:outline-none"
           >
             <option value="">— Escolha um aluno para exibir as opções de cobrança —</option>
-            {filteredStudents.map((s) => (
+            {students.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.full_name} (#{s.registration_number})
               </option>
@@ -1015,9 +1081,13 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
       )}
 
       {/* Modal de Confirmação PIX (QR Code + Copia e Cola + Disparo WhatsApp) */}
-      {confirmModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/45 backdrop-blur-[1.5px] animate-modal-backdrop">
-          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter">
+      <AppModal
+        open={Boolean(confirmModal)}
+        onClose={() => setConfirmModal(null)}
+        maxWidthClass="max-w-md"
+      >
+        {confirmModal && (
+          <div className="p-5 space-y-4 overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
               <div>
                 <h3 className="text-sm font-bold text-[#012d63]">Confirmar Envio de PIX</h3>
@@ -1086,8 +1156,8 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AppModal>
     </div>
   );
 }

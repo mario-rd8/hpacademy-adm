@@ -26,6 +26,7 @@ import type {
   Teacher,
 } from '../types/database.types';
 import { DAYS_OF_WEEK, MODALITY_LABELS } from '../utils/format';
+import { AppModal } from './AppModal';
 
 export interface CoursesViewProps {
   onDirtyChange?: (dirty: boolean) => void;
@@ -505,6 +506,22 @@ export function CoursesView({ onDirtyChange, registerSaveHandler }: CoursesViewP
 
   const currentSubject = subjects.find((s) => s.id === selectedSubjectId) ?? null;
 
+  const linkedTeachers = useMemo(
+    () => teachers.filter((t) => linkedTeacherIds.includes(t.id)),
+    [teachers, linkedTeacherIds]
+  );
+
+  // Regra inteligente: 1 professor vinculado -> auto-preenche e bloqueia; 2+ -> libera só os vinculados
+  useEffect(() => {
+    if (linkedTeachers.length === 1) {
+      setNewClassTeacherId(linkedTeachers[0].id);
+    } else if (linkedTeachers.length === 0) {
+      setNewClassTeacherId('');
+    } else if (!linkedTeachers.some((t) => t.id === newClassTeacherId)) {
+      setNewClassTeacherId('');
+    }
+  }, [linkedTeachers]);
+
   function getCourseLabel(code: string) {
     return programCourseMap.get(code)?.short_name || MODALITY_LABELS[code] || code;
   }
@@ -657,12 +674,12 @@ export function CoursesView({ onDirtyChange, registerSaveHandler }: CoursesViewP
         </div>
 
         {/* Modal Nova Matéria */}
-        {newSubjectOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#012d63]/35 backdrop-blur-[1.5px] p-4 animate-modal-backdrop">
-            <form
-              onSubmit={handleCreateSubject}
-              className="w-full max-w-md rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter"
-            >
+        <AppModal
+          open={newSubjectOpen}
+          onClose={() => setNewSubjectOpen(false)}
+          maxWidthClass="max-w-md"
+        >
+          <form onSubmit={handleCreateSubject} className="p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-[#012d63] flex items-center gap-2">
                   <BookOpen className="h-4 w-4 text-[#eb5b29]" />
@@ -730,8 +747,7 @@ export function CoursesView({ onDirtyChange, registerSaveHandler }: CoursesViewP
                 </button>
               </div>
             </form>
-          </div>
-        )}
+        </AppModal>
       </div>
     );
   }
@@ -986,39 +1002,58 @@ export function CoursesView({ onDirtyChange, registerSaveHandler }: CoursesViewP
               </span>
             </div>
             <div className="p-4 space-y-4">
-              {/* Nova Turma */}
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-3 rounded-xl bg-[#f6f7f9] border border-[#d8e0ec]">
-                <input
-                  type="text"
-                  value={newClassCode}
-                  onChange={(e) => setNewClassCode(e.target.value.toUpperCase())}
-                  placeholder="Código (ex: QUI-1)"
-                  className="rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-bold uppercase"
-                />
-                <input
-                  type="text"
-                  value={newClassName}
-                  onChange={(e) => setNewClassName(e.target.value)}
-                  placeholder="Descrição (opcional)"
-                  className="rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs"
-                />
-                <select
-                  value={newClassTeacherId}
-                  onChange={(e) => setNewClassTeacherId(e.target.value)}
-                  className="rounded-xl border border-[#d0d9e6] bg-white px-2.5 py-2 text-xs font-semibold text-[#012d63]"
-                >
-                  <option value="">Professor da turma</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.full_name}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex gap-1.5">
+              {/* Nova Turma — layout responsivo sem corte + regra inteligente de professor */}
+              <div className="space-y-2.5 p-3.5 rounded-xl bg-[#f6f7f9] border border-[#d8e0ec]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={newClassCode}
+                    onChange={(e) => setNewClassCode(e.target.value.toUpperCase())}
+                    placeholder="Código da turma (ex: QUI-1)"
+                    className="min-w-0 rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-bold uppercase focus:border-[#012d63] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={newClassName}
+                    onChange={(e) => setNewClassName(e.target.value)}
+                    placeholder="Descrição (opcional)"
+                    className="min-w-0 rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs focus:border-[#012d63] focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_130px_auto] gap-2 items-center">
+                  <select
+                    value={newClassTeacherId}
+                    disabled={linkedTeachers.length <= 1}
+                    onChange={(e) => setNewClassTeacherId(e.target.value)}
+                    title={
+                      linkedTeachers.length === 1
+                        ? 'Professor único vinculado preenchido automaticamente'
+                        : linkedTeachers.length === 0
+                          ? 'Vincule ao menos um professor na seção acima'
+                          : 'Selecione entre os professores vinculados a esta matéria'
+                    }
+                    className={`min-w-0 w-full rounded-xl border border-[#d0d9e6] px-2.5 py-2 text-xs font-semibold ${
+                      linkedTeachers.length <= 1
+                        ? 'bg-[#eef1f5] text-[#5a6577] cursor-not-allowed'
+                        : 'bg-white text-[#012d63] focus:border-[#012d63] focus:outline-none'
+                    }`}
+                  >
+                    {linkedTeachers.length === 0 && (
+                      <option value="">Vincule um professor acima primeiro</option>
+                    )}
+                    {linkedTeachers.length > 1 && (
+                      <option value="">Selecionar professor vinculado...</option>
+                    )}
+                    {linkedTeachers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.full_name}
+                      </option>
+                    ))}
+                  </select>
                   <select
                     value={newClassFormat}
                     onChange={(e) => setNewClassFormat(e.target.value as ClassFormat)}
-                    className="flex-1 rounded-xl border border-[#d0d9e6] bg-white px-2 py-2 text-xs"
+                    className="min-w-0 w-full rounded-xl border border-[#d0d9e6] bg-white px-2.5 py-2 text-xs font-medium text-[#0f1f38]"
                   >
                     <option value="presencial">Presencial</option>
                     <option value="online">Online</option>
@@ -1028,7 +1063,7 @@ export function CoursesView({ onDirtyChange, registerSaveHandler }: CoursesViewP
                     type="button"
                     onClick={handleAddClass}
                     disabled={!newClassCode.trim()}
-                    className="rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white px-3 py-2 text-xs font-bold cursor-pointer shrink-0"
+                    className="rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white px-4 py-2 text-xs font-bold cursor-pointer whitespace-nowrap transition-colors"
                   >
                     + Turma
                   </button>

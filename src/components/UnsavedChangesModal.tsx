@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { AlertCircle, Loader2, Save, Trash2, X } from 'lucide-react';
 
 interface UnsavedChangesModalProps {
@@ -19,11 +20,17 @@ export function UnsavedChangesModal({
   onDiscard,
   onContinueEditing,
 }: UnsavedChangesModalProps) {
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#012d63]/35 backdrop-blur-[1.5px] p-4 animate-modal-backdrop">
-      <div className="w-full max-w-md rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter">
+  return createPortal(
+    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 animate-modal-backdrop">
+      <div
+        onClick={() => {
+          if (!saving) onContinueEditing();
+        }}
+        className="fixed inset-0 bg-[#012d63]/45 backdrop-blur-[2px]"
+      />
+      <div className="relative z-10 w-full max-w-md rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
             <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 border border-amber-200 text-amber-600">
@@ -82,6 +89,7 @@ export function UnsavedChangesModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
