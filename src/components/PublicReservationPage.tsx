@@ -131,7 +131,7 @@ export function PublicReservationPage({ token }: PublicReservationPageProps) {
       const clsList = catalog.classes.filter((cl) => cl.course_id === c.id);
       const modTag = modality.replace('_', ' ');
 
-      if (modality !== 'PARTICULAR' && clsList.length > 0) {
+      if (clsList.length > 0) {
         for (const cl of clsList) {
           const scheduleText = formatClassScheduleSummary(cl.id);
           items.push({
@@ -144,16 +144,6 @@ export function PublicReservationPage({ token }: PublicReservationPageProps) {
             scheduleText,
           });
         }
-      } else {
-        items.push({
-          key: `${c.id}:none`,
-          course_id: c.id,
-          class_id: null,
-          modality,
-          shortLabel: sub.code,
-          fullLabel: `${modTag} — ${sub.name}`,
-          scheduleText: modality === 'PARTICULAR' ? 'Horário sob demanda' : '',
-        });
       }
     }
     return items;

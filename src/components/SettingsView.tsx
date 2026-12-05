@@ -1393,15 +1393,6 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
         </div>
       )}
 
-      <button
-        type="submit"
-        disabled={saving}
-        className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white font-semibold py-3 text-sm disabled:opacity-60 transition-colors cursor-pointer"
-      >
-        {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-        Salvar Configurações
-      </button>
-
       {/* 8. Gestão de Usuários da Equipe (Telefone + Senha — compartilhado com o CRM) */}
       <section className="hp-card overflow-hidden">
         <div className="hp-card-header">

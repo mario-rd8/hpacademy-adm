@@ -399,7 +399,7 @@ export function StudentEnrollmentForm({
         null;
 
       const courseClasses = classes.filter((cl) => cl.course_id === c.id);
-      if (modality !== 'PARTICULAR' && courseClasses.length > 0) {
+      if (courseClasses.length > 0) {
         for (const cl of courseClasses) {
           buttons.push({
             key: `${c.id}:${cl.id}`,
@@ -410,7 +410,8 @@ export function StudentEnrollmentForm({
             modality,
           });
         }
-      } else {
+      } else if (selections.some((s) => s.courseId === c.id && s.classId === null)) {
+        // Mantém visível apenas se o aluno já possuía matrícula legada sem turma
         buttons.push({
           key: `${c.id}:none`,
           label: sub.code,
@@ -1193,37 +1194,39 @@ export function StudentEnrollmentForm({
             if (opts.length === 0) return null;
             const isSsa = pc.code.startsWith('SSA');
             return (
-              <div key={pc.code} className="flex flex-wrap items-center gap-1.5">
+              <div key={pc.code} className="flex items-start gap-2">
                 <span
-                  className={`w-24 text-[11px] font-bold shrink-0 truncate ${
+                  className={`w-20 pt-1 text-[11px] font-bold shrink-0 truncate ${
                     isSsa ? 'text-[#eb5b29]' : 'text-[#012d63]'
                   }`}
                   title={pc.short_name}
                 >
                   {pc.short_name}
                 </span>
-                {opts.map((opt) => {
-                  const selected = selections.some(
-                    (s) => s.courseId === opt.courseId && s.classId === opt.classId
-                  );
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      disabled={!isEditing}
-                      onClick={() => toggleSelection(opt)}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-colors ${
-                        selected
-                          ? isSsa
-                            ? 'bg-[#eb5b29] text-white border-[#eb5b29]'
-                            : 'bg-[#012d63] text-white border-[#012d63]'
-                          : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
-                      } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
+                <div className="flex-1 flex flex-wrap items-center gap-1.5">
+                  {opts.map((opt) => {
+                    const selected = selections.some(
+                      (s) => s.courseId === opt.courseId && s.classId === opt.classId
+                    );
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        disabled={!isEditing}
+                        onClick={() => toggleSelection(opt)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-colors ${
+                          selected
+                            ? isSsa
+                              ? 'bg-[#eb5b29] text-white border-[#eb5b29]'
+                              : 'bg-[#012d63] text-white border-[#012d63]'
+                            : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
+                        } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}

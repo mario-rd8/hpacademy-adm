@@ -2066,8 +2066,9 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
           </div>
       </AppModal>
 
-      {/* Folha oculta de Impressão A4 limpa — 100% fiel ao que está filtrado na tela */}
-      <div className="hidden print:block calendar-print-sheet p-4">
+      {/* Folha oculta de Impressão A4 limpa — ocultada quando o modal de Ata está aberto para não conflitar */}
+      {!attendanceOverlay && (
+        <div className="hidden print:block calendar-print-sheet p-4">
         <div className="flex items-center justify-between border-b-2 border-[#012d63] pb-3 mb-4">
           <div>
             <h1 className="text-lg font-extrabold text-[#012d63]">HP Academy — Grade de Horários</h1>
@@ -2117,6 +2118,7 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
           })}
         </div>
       </div>
+      )}
     </div>
   );
 }
