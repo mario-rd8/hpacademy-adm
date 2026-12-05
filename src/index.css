@@ -211,14 +211,17 @@
   .calendar-print-sheet,
   .calendar-print-sheet *,
   .dashboard-print-sheet,
-  .dashboard-print-sheet * {
+  .dashboard-print-sheet *,
+  .student-print-sheet,
+  .student-print-sheet * {
     visibility: visible;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
   .calendar-print-sheet,
-  .dashboard-print-sheet {
+  .dashboard-print-sheet,
+  .student-print-sheet {
     position: absolute;
     left: 0;
     top: 0;

@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Edit3,
+  FileDown,
   FileText,
   Loader2,
   MessageCircle,
@@ -777,13 +778,13 @@ export function StudentEnrollmentForm({
     registerSaveHandler?.(
       isEditing
         ? async () => {
-            const form = document.getElementById('student-enrollment-form') as HTMLFormElement | null;
-            if (form) {
-              form.requestSubmit();
-              return true;
-            }
-            return false;
+          const form = document.getElementById('student-enrollment-form') as HTMLFormElement | null;
+          if (form) {
+            form.requestSubmit();
+            return true;
           }
+          return false;
+        }
         : null
     );
     return () => registerSaveHandler?.(null);
@@ -843,6 +844,25 @@ export function StudentEnrollmentForm({
     } finally {
       setSavingChurn(false);
     }
+  }
+
+  function handleDownloadStudentPdf() {
+    if (!savedStudent) return;
+    const prevTitle = document.title;
+    const safeName = (fullName || savedStudent.full_name || 'Aluno')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    document.title = `${academicYear}_${savedStudent.registration_number}_${safeName}`;
+
+    const restore = () => {
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    window.print();
+    setTimeout(restore, 1500);
   }
 
   async function handleTogglePrivateChargePaid(charge: PrivateLessonCharge) {
@@ -1184,11 +1204,11 @@ export function StudentEnrollmentForm({
           {(programCourses.length > 0
             ? programCourses
             : [
-                { code: 'ENEM', short_name: 'ENEM', color: '#012d63' },
-                { code: 'SSA_1', short_name: 'SSA 1', color: '#eb5b29' },
-                { code: 'SSA_2', short_name: 'SSA 2', color: '#eb5b29' },
-                { code: 'SSA_3', short_name: 'SSA 3', color: '#eb5b29' },
-              ]
+              { code: 'ENEM', short_name: 'ENEM', color: '#012d63' },
+              { code: 'SSA_1', short_name: 'SSA 1', color: '#eb5b29' },
+              { code: 'SSA_2', short_name: 'SSA 2', color: '#eb5b29' },
+              { code: 'SSA_3', short_name: 'SSA 3', color: '#eb5b29' },
+            ]
           ).map((pc) => {
             const opts = getOptionsForModality(pc.code);
             if (opts.length === 0) return null;
@@ -1356,11 +1376,10 @@ export function StudentEnrollmentForm({
                 type="button"
                 disabled={!isEditing}
                 onClick={() => setEvaluations((prev) => ({ ...prev, [code]: !prev[code] }))}
-                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold border transition-all ${
-                  checked
-                    ? 'bg-emerald-500 text-white border-emerald-600'
-                    : 'bg-white text-[#5a6577] border-[#e5e9f0]'
-                } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold border transition-all ${checked
+                  ? 'bg-emerald-500 text-white border-emerald-600'
+                  : 'bg-white text-[#5a6577] border-[#e5e9f0]'
+                  } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
               >
                 {checked && <Check className="h-3 w-3" />}
                 {code}
@@ -1400,17 +1419,15 @@ export function StudentEnrollmentForm({
             type="button"
             disabled={!isEditing}
             onClick={handleToggleHandout}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors ${
-              receivedHandout
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577]'
-            } ${isEditing ? 'cursor-pointer' : 'cursor-default opacity-90'}`}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors ${receivedHandout
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+              : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577]'
+              } ${isEditing ? 'cursor-pointer' : 'cursor-default opacity-90'}`}
           >
             Recebeu apostila
             <span
-              className={`h-3 w-3 rounded-full border ${
-                receivedHandout ? 'bg-emerald-500 border-emerald-600' : 'bg-white border-slate-300'
-              }`}
+              className={`h-3 w-3 rounded-full border ${receivedHandout ? 'bg-emerald-500 border-emerald-600' : 'bg-white border-slate-300'
+                }`}
             />
           </button>
           <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
@@ -1420,11 +1437,10 @@ export function StudentEnrollmentForm({
 
         {feedback && (
           <div
-            className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
-              feedback.type === 'ok'
-                ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
-                : 'bg-red-50 border border-red-200 text-red-700'
-            }`}
+            className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${feedback.type === 'ok'
+              ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+              : 'bg-red-50 border border-red-200 text-red-700'
+              }`}
           >
             {feedback.type === 'ok' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
             <span>{feedback.text}</span>
@@ -1477,9 +1493,9 @@ export function StudentEnrollmentForm({
                     const busy = togglingPrivateId === ch.id;
                     const dateLabel = ch.lesson_date
                       ? new Date(`${ch.lesson_date}T12:00:00`).toLocaleDateString('pt-BR', {
-                          day: '2-digit',
-                          month: '2-digit',
-                        })
+                        day: '2-digit',
+                        month: '2-digit',
+                      })
                       : '--/--';
                     return (
                       <button
@@ -1488,19 +1504,17 @@ export function StudentEnrollmentForm({
                         disabled={busy}
                         onClick={() => handleTogglePrivateChargePaid(ch)}
                         title={`Aula ${ch.lesson_index}/${ch.lesson_total} — ${tea?.full_name || 'Professor'} (${dateLabel}) • ${formatCurrencyBr(Number(ch.amount))} • ${isPaid ? 'Pago' : 'Pendente'}`}
-                        className={`rounded-lg px-2 py-1.5 text-left border transition-colors cursor-pointer min-w-[82px] ${
-                          isPaid
-                            ? 'bg-emerald-500 border-emerald-600 text-white'
-                            : 'bg-[#f6f7f9] border-[#d0d9e6] text-[#0f1f38] hover:border-[#eb5b29]'
-                        }`}
+                        className={`rounded-lg px-2 py-1.5 text-left border transition-colors cursor-pointer min-w-[82px] ${isPaid
+                          ? 'bg-emerald-500 border-emerald-600 text-white'
+                          : 'bg-[#f6f7f9] border-[#d0d9e6] text-[#0f1f38] hover:border-[#eb5b29]'
+                          }`}
                       >
                         <div className="text-[9px] font-bold leading-tight truncate max-w-[100px]">
                           {dateLabel} • {ch.lesson_index}/{ch.lesson_total}
                         </div>
                         <div
-                          className={`text-[9px] truncate max-w-[100px] ${
-                            isPaid ? 'text-white/90' : 'text-[#5a6577]'
-                          }`}
+                          className={`text-[9px] truncate max-w-[100px] ${isPaid ? 'text-white/90' : 'text-[#5a6577]'
+                            }`}
                         >
                           {tea ? tea.full_name.split(' ')[0] : 'Prof.'}
                         </div>
@@ -1520,6 +1534,14 @@ export function StudentEnrollmentForm({
       <div className="pt-4 border-t border-[#d8e0ec] space-y-4">
         {savedStudent && (
           <div className="flex flex-wrap items-center justify-start gap-2.5">
+            <button
+              type="button"
+              onClick={handleDownloadStudentPdf}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#d0d9e6] bg-white hover:border-[#012d63] text-[#012d63] px-4 py-2.5 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
+            >
+              <FileDown className="h-3.5 w-3.5 text-[#eb5b29]" />
+              Baixar PDF
+            </button>
             <button
               type="button"
               onClick={() => setContractModalOpen(true)}
@@ -1724,11 +1746,10 @@ export function StudentEnrollmentForm({
                       </p>
                     </div>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
-                        c.storagePath
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : 'bg-amber-100 text-amber-800'
-                      }`}
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${c.storagePath
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-amber-100 text-amber-800'
+                        }`}
                     >
                       {c.storagePath ? 'Pronto' : 'Sem PDF'}
                     </span>
@@ -1764,6 +1785,193 @@ export function StudentEnrollmentForm({
           </div>
         )}
       </AppModal>
+
+      {/* =================================================================== */}
+      {/* FICHA DO ALUNO EM PDF (A4) — ARQUIVO: ano_matricula_nome            */}
+      {/* =================================================================== */}
+      {savedStudent && (
+        <div className="hidden print:block student-print-sheet text-[#0f1f38] space-y-4">
+          {/* Cabeçalho Oficial HP Academy */}
+          <div className="flex items-center justify-between border-b-2 border-[#012d63] pb-3">
+            <div className="flex items-center gap-3">
+              <img src="/assets/HPAcademy_horizontal.svg" alt="HP Academy" className="h-8 w-auto" />
+              <div>
+                <h1 className="text-base font-extrabold text-[#012d63] uppercase">
+                  Ficha de Matrícula do Aluno
+                </h1>
+                <p className="text-[11px] text-[#5a6577]">
+                  Matrícula <strong>#{savedStudent.registration_number}</strong> • Ano Letivo{' '}
+                  <strong>{academicYear}</strong> • Status:{' '}
+                  <strong>{active ? 'ATIVO' : 'INATIVO'}</strong>
+                </p>
+              </div>
+            </div>
+            <div className="text-right text-[10px] text-[#5a6577]">
+              <p className="font-bold text-[#012d63]">hpacademy.com.br</p>
+              <p>Emitido em {new Date().toLocaleDateString('pt-BR')}</p>
+            </div>
+          </div>
+
+          {/* 1. Dados Pessoais do Aluno */}
+          <div className="rounded-xl border border-[#d0d9e6] p-3.5 space-y-2">
+            <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-[#012d63] border-b border-[#e5e9f0] pb-1">
+              Dados do Aluno
+            </h2>
+            <div className="flex items-start gap-4">
+              {avatarPreview && (
+                <img
+                  src={avatarPreview}
+                  alt={fullName}
+                  className="h-16 w-16 rounded-xl object-cover border border-[#d0d9e6] shrink-0"
+                />
+              )}
+              <div className="flex-1 grid grid-cols-3 gap-2 text-xs">
+                <div className="col-span-2">
+                  <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Nome completo</span>
+                  <strong className="text-[#0f1f38]">{fullName || '—'}</strong>
+                </div>
+                <div>
+                  <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Nascimento</span>
+                  <span>
+                    {birthDate ? new Date(`${birthDate}T12:00:00`).toLocaleDateString('pt-BR') : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">WhatsApp</span>
+                  <span>{whatsapp || '—'}</span>
+                </div>
+                <div>
+                  <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Escola de origem</span>
+                  <span>{schools.find((s) => s.id === schoolId)?.name || '—'}</span>
+                </div>
+                <div>
+                  <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Formato / Vencimento</span>
+                  <span className="capitalize">
+                    {format} • Dia {dueDay}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Responsável Financeiro */}
+          <div className="rounded-xl border border-[#d0d9e6] p-3.5 space-y-2">
+            <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-[#012d63] border-b border-[#e5e9f0] pb-1">
+              Responsável Financeiro
+            </h2>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Nome</span>
+                <strong>{guardianName || '—'}</strong>
+              </div>
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">WhatsApp</span>
+                <span>{guardianWhatsapp || '—'}</span>
+              </div>
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">CPF</span>
+                <span>{guardianCpf || '—'}</span>
+              </div>
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">E-mail</span>
+                <span>{guardianEmail || '—'}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Cursos e Turmas Contratadas */}
+          <div className="rounded-xl border border-[#d0d9e6] p-3.5 space-y-2">
+            <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-[#012d63] border-b border-[#e5e9f0] pb-1">
+              Cursos, Matérias e Turmas ({academicYear})
+            </h2>
+            {pricedLines.length === 0 ? (
+              <p className="text-xs text-[#8a94a6]">Nenhuma matrícula ativa vinculada.</p>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#e5e9f0] text-[10px] uppercase text-[#5a6577]">
+                    <th className="py-1.5">Curso</th>
+                    <th className="py-1.5">Matéria / Turma</th>
+                    <th className="py-1.5 text-right">Valor Combo</th>
+                    <th className="py-1.5 text-right">Bolsa</th>
+                    <th className="py-1.5 text-right">Mensalidade Líquida</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#eef1f5]">
+                  {pricedLines.map((line) => {
+                    const sub = subjectMap.get(line.subjectId);
+                    const cls = line.classId ? classMap.get(line.classId) : null;
+                    return (
+                      <tr key={`${line.courseId}:${line.classId || 'none'}`}>
+                        <td className="py-1.5 font-bold text-[#012d63]">
+                          {line.modality.replace('_', ' ')}
+                        </td>
+                        <td className="py-1.5">
+                          {sub?.name || 'Matéria'} {cls ? `(${cls.code})` : ''}
+                        </td>
+                        <td className="py-1.5 text-right">
+                          {formatCurrencyBr(line.comboMonthlyFee)}
+                        </td>
+                        <td className="py-1.5 text-right">{line.discountPct}%</td>
+                        <td className="py-1.5 text-right font-bold text-[#012d63]">
+                          {formatCurrencyBr(line.netMonthlyFee)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          {/* 4. Acompanhamento Pedagógico & Observações */}
+          <div className="rounded-xl border border-[#d0d9e6] p-3.5 space-y-2 text-xs">
+            <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-[#012d63] border-b border-[#e5e9f0] pb-1">
+              Informações Pedagógicas e Observações
+            </h2>
+            <div className="grid grid-cols-4 gap-2">
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Data matrícula</span>
+                <span>
+                  {enrolledAt ? new Date(`${enrolledAt}T12:00:00`).toLocaleDateString('pt-BR') : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Nível pedagógico</span>
+                <span>{pedagogicalLevel || '—'}</span>
+              </div>
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Apostila</span>
+                <span>{receivedHandout ? 'Entregue' : 'Pendente'}</span>
+              </div>
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Frequência</span>
+                <span>
+                  {attendanceSummary.present}P / {attendanceSummary.absent}F
+                </span>
+              </div>
+            </div>
+            {notes && (
+              <div className="pt-1.5 border-t border-[#eef1f5]">
+                <span className="block text-[9px] font-bold uppercase text-[#8a94a6]">Observações</span>
+                <p className="whitespace-pre-wrap text-[#0f1f38] mt-0.5">{notes}</p>
+              </div>
+            )}
+          </div>
+
+          {/* 5. Assinatura */}
+          <div className="pt-8 grid grid-cols-2 gap-10 text-center text-[10px] text-[#5a6577]">
+            <div>
+              <div className="border-t border-[#8a94a6] pt-1.5">
+                Assinatura do Responsável Financeiro
+              </div>
+            </div>
+            <div>
+              <div className="border-t border-[#8a94a6] pt-1.5">Coordenação HP Academy</div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1818,13 +2026,12 @@ function InstallmentRow({
                   ? 'Anterior à data de matrícula'
                   : `${slot.short}: ${formatCurrencyBr(Number(card.net_amount))} (${isPaid ? 'Pago' : 'Pendente'})`
               }
-              className={`rounded-lg py-1 px-0.5 text-center border transition-all ${
-                isNA
-                  ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                  : isPaid
-                    ? 'bg-emerald-500 border-emerald-600 text-white shadow-2xs cursor-pointer'
-                    : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577] hover:border-[#012d63]/50 cursor-pointer'
-              }`}
+              className={`rounded-lg py-1 px-0.5 text-center border transition-all ${isNA
+                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                : isPaid
+                  ? 'bg-emerald-500 border-emerald-600 text-white shadow-2xs cursor-pointer'
+                  : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577] hover:border-[#012d63]/50 cursor-pointer'
+                }`}
             >
               <div className="text-[9px] font-bold leading-tight">{slot.short}</div>
               <div className="text-[9px] font-bold leading-tight mt-0.5">
