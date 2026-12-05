@@ -133,6 +133,10 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
   const [settings, setSettings] = useState<AdmSettings>(DEFAULT_SETTINGS);
   const [crmWa, setCrmWa] = useState<CrmWhatsAppSettings | null>(null);
   const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [courseRows, setCourseRows] = useState<
+    Array<{ id: string; subject_id: string; modality: string }>
+  >([]);
+  const [activeClassCourseIds, setActiveClassCourseIds] = useState<Set<string>>(new Set());
   const [comboMap, setComboMap] = useState<Record<string, string>>({});
   const [activeComboTab, setActiveComboTab] = useState<ModalityGroup>('SSA');
 
@@ -198,18 +202,21 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
     async function loadAll() {
       setLoading(true);
       try {
-        const [cfgRes, crmWaRes, subRes, comboRes, pcRes, churnRes] = await Promise.all([
-          admDb().from('settings').select('*').eq('id', true).maybeSingle(),
-          crmDb()
-            .from('whatsapp_settings')
-            .select('instance_name, phone, status')
-            .eq('id', true)
-            .maybeSingle(),
-          admDb().from('subjects').select('*').eq('active', true).order('position'),
-          admDb().from('combo_rules').select('*'),
-          admDb().from('program_courses').select('*').eq('active', true).order('position'),
-          admDb().from('churn_reasons').select('*').eq('active', true).order('position'),
-        ]);
+        const [cfgRes, crmWaRes, subRes, comboRes, pcRes, churnRes, crsRes, clsRes] =
+          await Promise.all([
+            admDb().from('settings').select('*').eq('id', true).maybeSingle(),
+            crmDb()
+              .from('whatsapp_settings')
+              .select('instance_name, phone, status')
+              .eq('id', true)
+              .maybeSingle(),
+            admDb().from('subjects').select('*').eq('active', true).order('position'),
+            admDb().from('combo_rules').select('*'),
+            admDb().from('program_courses').select('*').eq('active', true).order('position'),
+            admDb().from('churn_reasons').select('*').eq('active', true).order('position'),
+            admDb().from('courses').select('id, subject_id, modality').eq('active', true),
+            admDb().from('classes').select('course_id').eq('active', true),
+          ]);
 
         if (!active) return;
 
@@ -220,6 +227,12 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
         }
         if (crmWaRes.data) setCrmWa(crmWaRes.data as CrmWhatsAppSettings);
         if (subRes.data) setSubjects(subRes.data as Subject[]);
+        setCourseRows(
+          (crsRes.data ?? []) as Array<{ id: string; subject_id: string; modality: string }>
+        );
+        setActiveClassCourseIds(
+          new Set(((clsRes.data ?? []) as Array<{ course_id: string }>).map((c) => c.course_id))
+        );
 
         const loadedCourses =
           pcRes.data && pcRes.data.length > 0
@@ -313,6 +326,27 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
       setActiveComboTab(comboGroups[0].group);
     }
   }, [comboGroups, activeComboTab]);
+
+  // Filtra automaticamente apenas as matérias que possuem ao menos 1 turma ativa naquele curso/grupo
+  const subjectsByComboGroup = useMemo(() => {
+    const map: Record<string, Subject[]> = {};
+    for (const { group } of comboGroups) {
+      const groupCourseCodes = new Set(
+        programCourses.filter((pc) => pc.billing_group === group).map((pc) => pc.code)
+      );
+      const validSubjectIds = new Set<string>();
+      for (const cr of courseRows) {
+        if (!groupCourseCodes.has(cr.modality)) continue;
+        if (activeClassCourseIds.has(cr.id)) {
+          validSubjectIds.add(cr.subject_id);
+        }
+      }
+      map[group] = subjects.filter((s) => validSubjectIds.has(s.id));
+    }
+    return map;
+  }, [comboGroups, programCourses, courseRows, activeClassCourseIds, subjects]);
+
+  const activeComboSubjects = subjectsByComboGroup[activeComboTab] ?? [];
 
   function getComboValue(group: ModalityGroup, subjectId: string, tier: 2 | 3 | 4) {
     return comboMap[`${group}:${subjectId}:${tier}`] ?? '0.00';
@@ -592,7 +626,8 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
       }> = [];
 
       for (const { group } of comboGroups) {
-        for (const sub of subjects) {
+        const groupSubjects = subjectsByComboGroup[group] ?? [];
+        for (const sub of groupSubjects) {
           for (const tier of [2, 3, 4] as const) {
             const raw = getComboValue(group, sub.id, tier).replace(',', '.');
             const parsed = Number.parseFloat(raw);
@@ -851,36 +886,48 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
               </tr>
             </thead>
             <tbody className="divide-y divide-[#e5e9f0]">
-              {subjects.map((sub) => (
-                <tr key={sub.id} className="hover:bg-[#f6f7f9]/50">
-                  <td className="px-4 py-2.5 text-sm font-semibold text-[#0f1f38]">
-                    <span className="inline-flex items-center gap-2">
-                      <span
-                        className="h-2.5 w-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: sub.color }}
-                      />
-                      {sub.name}
-                    </span>
+              {activeComboSubjects.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-6 text-center text-xs text-[#8a94a6]">
+                    Nenhuma matéria possui turma ativa cadastrada em{' '}
+                    <strong className="text-[#012d63]">{activeComboTab}</strong> ainda. Cadastre as
+                    turmas em <em>Matérias e Turmas</em> para liberar os combos deste curso.
                   </td>
-                  {([2, 3, 4] as const).map((tier) => (
-                    <td key={tier} className="px-3 py-2">
-                      <div className="relative">
-                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#8a94a6]">
-                          R$
-                        </span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={getComboValue(activeComboTab, sub.id, tier)}
-                          onChange={(e) => setComboValue(activeComboTab, sub.id, tier, e.target.value)}
-                          className="w-28 rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] pl-8 pr-2 py-1.5 text-xs font-semibold text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none"
-                        />
-                      </div>
-                    </td>
-                  ))}
                 </tr>
-              ))}
+              ) : (
+                activeComboSubjects.map((sub) => (
+                  <tr key={sub.id} className="hover:bg-[#f6f7f9]/50">
+                    <td className="px-4 py-2.5 text-sm font-semibold text-[#0f1f38]">
+                      <span className="inline-flex items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: sub.color }}
+                        />
+                        {sub.name}
+                      </span>
+                    </td>
+                    {([2, 3, 4] as const).map((tier) => (
+                      <td key={tier} className="px-3 py-2">
+                        <div className="relative">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-[#8a94a6]">
+                            R$
+                          </span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={getComboValue(activeComboTab, sub.id, tier)}
+                            onChange={(e) =>
+                              setComboValue(activeComboTab, sub.id, tier, e.target.value)
+                            }
+                            className="w-28 rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] pl-8 pr-2 py-1.5 text-xs font-semibold text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
