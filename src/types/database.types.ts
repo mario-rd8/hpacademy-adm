@@ -1,6 +1,14 @@
-export type Modality = 'ENEM' | 'SSA_1' | 'SSA_2' | 'SSA_3' | 'PARTICULAR';
-export type ModalityGroup = 'SSA' | 'ENEM';
-export type BillingScope = 'SSA' | 'ENEM' | 'PARTICULAR';
+export type Modality = string;
+export type ModalityGroup = string;
+export type BillingScope = string;
+export type PaymentGatewayProvider = 'asaas' | 'pagbank';
+export type CalendarEventType =
+  | 'particular'
+  | 'reposicao'
+  | 'reuniao'
+  | 'atendimento'
+  | 'extra'
+  | 'block';
 export type ReceiverType = 'hp' | 'teacher';
 export type ClassFormat = 'presencial' | 'online' | 'hibrido';
 export type PixKeyType = 'cpf' | 'cnpj' | 'email' | 'phone' | 'random';
@@ -13,6 +21,77 @@ export type InstallmentStatus =
   | 'waived'
   | 'cancelled';
 export type EvaluationCode = 'AV1' | 'AV2' | 'AV3';
+
+export interface ProgramCourse {
+  code: string;
+  name: string;
+  short_name: string;
+  billing_group: string;
+  receiver_type: ReceiverType;
+  consolidate_billing: boolean;
+  has_combo_rules: boolean;
+  color: string;
+  position: number;
+  active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ChurnReason {
+  id: string;
+  name: string;
+  position: number;
+  active: boolean;
+  created_at?: string;
+}
+
+export interface ChurnEvent {
+  id: string;
+  student_id: string;
+  enrollment_id: string | null;
+  event_type: 'cancelled' | 'paused' | 'reactivated';
+  reason_id: string | null;
+  reason_notes: string | null;
+  effective_date: string;
+  recorded_by: string | null;
+  created_at: string;
+}
+
+export interface ClassCancellation {
+  id: string;
+  class_id: string | null;
+  calendar_event_id: string | null;
+  cancelled_date: string;
+  start_time: string | null;
+  end_time: string | null;
+  teacher_id: string | null;
+  reason: string;
+  notified_students_count: number;
+  replacement_event_id: string | null;
+  recorded_by: string | null;
+  created_at: string;
+}
+
+export interface PrivateLessonCharge {
+  id: string;
+  student_id: string;
+  teacher_id: string | null;
+  calendar_event_id: string | null;
+  package_group_id: string | null;
+  lesson_index: number;
+  lesson_total: number;
+  lesson_date: string;
+  amount: number;
+  status: 'pending' | 'paid' | 'waived' | 'cancelled';
+  paid_at: string | null;
+  paid_amount: number | null;
+  payment_method: 'pix' | 'boleto' | 'cash' | 'card' | 'transfer' | null;
+  receipt_url: string | null;
+  paid_by_user_id: string | null;
+  notes: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
 
 export interface UserProfile {
   id: string;
@@ -151,6 +230,8 @@ export interface Student {
   pedagogical_level: number | null;
   asaas_customer_id: string | null;
   active: boolean;
+  deactivated_at?: string | null;
+  last_churn_reason_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -208,8 +289,11 @@ export interface Installment {
   asaas_payment_id: string | null;
   asaas_invoice_url: string | null;
   asaas_pix_payload: string | null;
+  gateway_provider?: PaymentGatewayProvider | null;
+  gateway_payment_id?: string | null;
+  gateway_invoice_url?: string | null;
   paid_by_user_id: string | null;
-  paid_via: 'manual' | 'ai_assisted' | 'asaas_webhook' | null;
+  paid_via: 'manual' | 'ai_assisted' | 'asaas_webhook' | 'pagbank_webhook' | null;
   notes: string | null;
 }
 
@@ -267,6 +351,9 @@ export interface AdmSettings {
   ssa_contract_path: string | null;
   ssa_contract_name: string | null;
   asaas_environment: 'sandbox' | 'production';
+  payment_gateway_default?: PaymentGatewayProvider;
+  pagbank_environment?: 'sandbox' | 'production';
+  default_private_lesson_price?: number;
   feedback_whatsapp: string;
   pix_charge_template: string;
   updated_at: string;

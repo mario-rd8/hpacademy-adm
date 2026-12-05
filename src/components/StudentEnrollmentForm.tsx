@@ -19,6 +19,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { admDb, supabase } from '../services/supabaseClient';
 import type {
+  ChurnReason,
   ClassFormat,
   ClassItem,
   ComboRule,
@@ -30,6 +31,7 @@ import type {
   Installment,
   Modality,
   PedagogicalEvaluation,
+  PrivateLessonCharge,
   Reservation,
   School,
   Student,
@@ -57,6 +59,8 @@ interface StudentEnrollmentFormProps {
   onBack: () => void;
   onSaved: (studentId: string) => void;
   onEmitBilling: (studentId: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  registerSaveHandler?: (fn: (() => Promise<boolean>) | null) => void;
 }
 
 const EVAL_CODES: EvaluationCode[] = ['AV1', 'AV2', 'AV3'];
@@ -69,6 +73,8 @@ export function StudentEnrollmentForm({
   onBack,
   onSaved,
   onEmitBilling,
+  onDirtyChange,
+  registerSaveHandler,
 }: StudentEnrollmentFormProps) {
   const { user, session } = useAuth();
   const currentYear = new Date().getFullYear();
@@ -133,25 +139,44 @@ export function StudentEnrollmentForm({
   // Seleção de cursos/turmas (híbrido: ENEM + SSA 1/2/3 + Particular)
   const [selections, setSelections] = useState<SelectedCourseInput[]>([]);
 
-  // Financeiro (cards MAT + JAN..DEZ)
+  // Financeiro (cards MAT + JAN..DEZ + Aulas Particulares individuais)
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [installments, setInstallments] = useState<Installment[]>([]);
+  const [privateCharges, setPrivateCharges] = useState<PrivateLessonCharge[]>([]);
   const [togglingCardId, setTogglingCardId] = useState<string | null>(null);
+  const [togglingPrivateId, setTogglingPrivateId] = useState<string | null>(null);
+
+  // Churn (Cancelamento / Reativação)
+  const [churnReasons, setChurnReasons] = useState<ChurnReason[]>([]);
+  const [churnModalOpen, setChurnModalOpen] = useState(false);
+  const [churnReasonId, setChurnReasonId] = useState('');
+  const [churnNotes, setChurnNotes] = useState('');
+  const [churnDate, setChurnDate] = useState(new Date().toISOString().slice(0, 10));
+  const [savingChurn, setSavingChurn] = useState(false);
+
+  // Dirty State
+  const [formDirty, setFormDirty] = useState(false);
+
+  useEffect(() => {
+    onDirtyChange?.(formDirty);
+  }, [formDirty, onDirtyChange]);
 
   // Carrega catálogos uma única vez
   useEffect(() => {
     let mounted = true;
     async function loadCatalogs() {
-      const [schRes, subRes, crsRes, ctRes, clsRes, cmbRes, teaRes, cfgRes] = await Promise.all([
-        admDb().from('schools').select('*').order('name'),
-        admDb().from('subjects').select('*').eq('active', true).order('position'),
-        admDb().from('courses').select('*').eq('active', true),
-        admDb().from('course_teachers').select('course_id, teacher_id'),
-        admDb().from('classes').select('*').eq('active', true).order('code'),
-        admDb().from('combo_rules').select('*'),
-        admDb().from('teachers').select('*'),
-        admDb().from('settings').select('ssa_contract_path, ssa_contract_name').eq('id', true).maybeSingle(),
-      ]);
+      const [schRes, subRes, crsRes, ctRes, clsRes, cmbRes, teaRes, cfgRes, churnRes] =
+        await Promise.all([
+          admDb().from('schools').select('*').order('name'),
+          admDb().from('subjects').select('*').eq('active', true).order('position'),
+          admDb().from('courses').select('*').eq('active', true),
+          admDb().from('course_teachers').select('course_id, teacher_id'),
+          admDb().from('classes').select('*').eq('active', true).order('code'),
+          admDb().from('combo_rules').select('*'),
+          admDb().from('teachers').select('*'),
+          admDb().from('settings').select('ssa_contract_path, ssa_contract_name').eq('id', true).maybeSingle(),
+          admDb().from('churn_reasons').select('*').eq('active', true).order('position'),
+        ]);
       if (!mounted) return;
       setSchools((schRes.data ?? []) as School[]);
       setSubjects((subRes.data ?? []) as Subject[]);
@@ -160,6 +185,7 @@ export function StudentEnrollmentForm({
       setClasses((clsRes.data ?? []) as ClassItem[]);
       setComboRules((cmbRes.data ?? []) as ComboRule[]);
       setTeachers((teaRes.data ?? []) as Teacher[]);
+      setChurnReasons((churnRes.data ?? []) as ChurnReason[]);
       if (cfgRes.data) {
         setSsaContract({
           path: cfgRes.data.ssa_contract_path || null,
@@ -176,7 +202,7 @@ export function StudentEnrollmentForm({
   // Carrega dados do aluno (ou pré-preenche lead do CRM)
   async function loadStudentData(targetId: string, year: number) {
     setLoading(true);
-    const [stuRes, enrRes, evalRes, instRes, attRes] = await Promise.all([
+    const [stuRes, enrRes, evalRes, instRes, attRes, privRes] = await Promise.all([
       admDb().from('students').select('*').eq('id', targetId).single(),
       admDb()
         .from('enrollments')
@@ -197,6 +223,13 @@ export function StudentEnrollmentForm({
         .neq('status', 'cancelled')
         .order('reference_month'),
       admDb().from('attendance_records').select('present').eq('student_id', targetId),
+      admDb()
+        .from('private_lesson_charges')
+        .select('*')
+        .eq('student_id', targetId)
+        .neq('status', 'cancelled')
+        .order('lesson_date', { ascending: true })
+        .order('lesson_index', { ascending: true }),
     ]);
 
     if (stuRes.data) {
@@ -240,6 +273,7 @@ export function StudentEnrollmentForm({
     setEvaluations(evalMap);
 
     setInstallments((instRes.data ?? []) as Installment[]);
+    setPrivateCharges((privRes.data ?? []) as PrivateLessonCharge[]);
 
     const attList = attRes.data ?? [];
     setAttendanceSummary({
@@ -247,6 +281,7 @@ export function StudentEnrollmentForm({
       absent: attList.filter((a) => !a.present).length,
     });
 
+    setFormDirty(false);
     setLoading(false);
   }
 
@@ -715,6 +750,7 @@ export function StudentEnrollmentForm({
 
       await loadStudentData(targetStudentId!, academicYear);
       setIsEditing(false); // Após salvo, entra em modo leitura!
+      setFormDirty(false);
       setFeedback({ type: 'ok', text: 'Matrícula e cards financeiros salvos com sucesso!' });
       onSaved(targetStudentId!);
     } catch (err) {
@@ -724,6 +760,102 @@ export function StudentEnrollmentForm({
       });
     } finally {
       setSaving(false);
+    }
+  }
+
+  useEffect(() => {
+    registerSaveHandler?.(
+      isEditing
+        ? async () => {
+            const form = document.getElementById('student-enrollment-form') as HTMLFormElement | null;
+            if (form) {
+              form.requestSubmit();
+              return true;
+            }
+            return false;
+          }
+        : null
+    );
+    return () => registerSaveHandler?.(null);
+  }, [isEditing, registerSaveHandler]);
+
+  async function handleToggleActiveCheckbox(nextActive: boolean) {
+    if (!isEditing) return;
+    if (!nextActive && savedStudent && savedStudent.active) {
+      // Ao inativar um aluno já cadastrado, exige motivo de Churn
+      setChurnReasonId(churnReasons[0]?.id || '');
+      setChurnNotes('');
+      setChurnDate(new Date().toISOString().slice(0, 10));
+      setChurnModalOpen(true);
+      return;
+    }
+    if (nextActive && savedStudent && !savedStudent.active) {
+      // Reativação registrada no histórico de churn
+      await admDb().from('churn_events').insert({
+        student_id: savedStudent.id,
+        event_type: 'reactivated',
+        effective_date: new Date().toISOString().slice(0, 10),
+        recorded_by: user?.id ?? null,
+      });
+      await admDb()
+        .from('students')
+        .update({ active: true, deactivated_at: null })
+        .eq('id', savedStudent.id);
+    }
+    setActive(nextActive);
+    setFormDirty(true);
+  }
+
+  async function handleConfirmChurn() {
+    if (!savedStudent || !churnReasonId) return;
+    setSavingChurn(true);
+    try {
+      await admDb().from('churn_events').insert({
+        student_id: savedStudent.id,
+        event_type: 'cancelled',
+        reason_id: churnReasonId,
+        reason_notes: churnNotes.trim() || null,
+        effective_date: churnDate || new Date().toISOString().slice(0, 10),
+        recorded_by: user?.id ?? null,
+      });
+      await admDb()
+        .from('students')
+        .update({
+          active: false,
+          deactivated_at: churnDate || new Date().toISOString().slice(0, 10),
+          last_churn_reason_id: churnReasonId,
+        })
+        .eq('id', savedStudent.id);
+      setActive(false);
+      setSavedStudent((prev) => (prev ? { ...prev, active: false } : prev));
+      setChurnModalOpen(false);
+      setFeedback({ type: 'ok', text: 'Inativação e motivo de cancelamento registrados no histórico.' });
+    } finally {
+      setSavingChurn(false);
+    }
+  }
+
+  async function handleTogglePrivateChargePaid(charge: PrivateLessonCharge) {
+    setTogglingPrivateId(charge.id);
+    try {
+      const nextPaid = charge.status !== 'paid';
+      const { data, error } = await admDb()
+        .from('private_lesson_charges')
+        .update({
+          status: nextPaid ? 'paid' : 'pending',
+          paid_at: nextPaid ? new Date().toISOString() : null,
+          paid_amount: nextPaid ? charge.amount : null,
+          paid_by_user_id: nextPaid ? user?.id ?? null : null,
+        })
+        .eq('id', charge.id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      setPrivateCharges((prev) =>
+        prev.map((c) => (c.id === charge.id ? (data as PrivateLessonCharge) : c))
+      );
+    } finally {
+      setTogglingPrivateId(null);
     }
   }
 
@@ -826,7 +958,7 @@ export function StudentEnrollmentForm({
               type="checkbox"
               disabled={!isEditing}
               checked={active}
-              onChange={(e) => setActive(e.target.checked)}
+              onChange={(e) => handleToggleActiveCheckbox(e.target.checked)}
               className="h-4 w-4 accent-[#eb5b29] rounded"
             />
             ATIVO
@@ -834,7 +966,14 @@ export function StudentEnrollmentForm({
         </div>
       </div>
 
-      <form id="student-enrollment-form" onSubmit={handleSave} className="space-y-4">
+      <form
+        id="student-enrollment-form"
+        onSubmit={handleSave}
+        onChange={() => {
+          if (isEditing) setFormDirty(true);
+        }}
+        className="space-y-4"
+      >
         {/* Foto + Dados Pessoais */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
           <div className="sm:col-span-3 flex flex-col items-center gap-1.5">
@@ -1299,38 +1438,89 @@ export function StudentEnrollmentForm({
         )}
       </form>
 
-      {/* Acompanhamento Financeiro — 1 linha de 13 colunas (MAT + JAN..DEZ) */}
-      {savedStudent && (ssaCards.length > 0 || partnerBlocks.length > 0) && (
-        <section className="pt-3 border-t border-[#e5e9f0] space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
-              Acompanhamento Financeiro ({academicYear})
-            </h3>
-            <span className="text-[10px] text-[#8a94a6]">
-              Clique no card para marcar/desmarcar pago
-            </span>
-          </div>
+      {/* Acompanhamento Financeiro — 1 linha de 13 colunas (MAT + JAN..DEZ) + Aulas Particulares */}
+      {savedStudent &&
+        (ssaCards.length > 0 || partnerBlocks.length > 0 || privateCharges.length > 0) && (
+          <section className="hp-card p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
+                Acompanhamento Financeiro ({academicYear})
+              </h3>
+              <span className="text-[10px] text-[#8a94a6]">
+                Clique no card para marcar/desmarcar pago
+              </span>
+            </div>
 
-          {ssaCards.length > 0 && (
-            <InstallmentRow
-              label="SSA"
-              cards={ssaCards}
-              togglingCardId={togglingCardId}
-              onToggle={handleToggleCardPaid}
-            />
-          )}
+            {ssaCards.length > 0 && (
+              <InstallmentRow
+                label="SSA"
+                cards={ssaCards}
+                togglingCardId={togglingCardId}
+                onToggle={handleToggleCardPaid}
+              />
+            )}
 
-          {partnerBlocks.map((block) => (
-            <InstallmentRow
-              key={block.id}
-              label={block.label}
-              cards={block.cards}
-              togglingCardId={togglingCardId}
-              onToggle={handleToggleCardPaid}
-            />
-          ))}
-        </section>
-      )}
+            {partnerBlocks.map((block) => (
+              <InstallmentRow
+                key={block.id}
+                label={block.label}
+                cards={block.cards}
+                togglingCardId={togglingCardId}
+                onToggle={handleToggleCardPaid}
+              />
+            ))}
+
+            {/* X Cards Individuais de Aulas Particulares (vinculados ao PIX do professor Y) */}
+            {privateCharges.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-[#e5e9f0]">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[#eb5b29]">
+                  Aulas Particulares ({privateCharges.length} aula{privateCharges.length > 1 ? 's' : ''})
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {privateCharges.map((ch) => {
+                    const tea = teachers.find((t) => t.id === ch.teacher_id);
+                    const isPaid = ch.status === 'paid';
+                    const busy = togglingPrivateId === ch.id;
+                    const dateLabel = ch.lesson_date
+                      ? new Date(`${ch.lesson_date}T12:00:00`).toLocaleDateString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                        })
+                      : '--/--';
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleTogglePrivateChargePaid(ch)}
+                        title={`Aula ${ch.lesson_index}/${ch.lesson_total} — ${tea?.full_name || 'Professor'} (${dateLabel}) • ${formatCurrencyBr(Number(ch.amount))} • ${isPaid ? 'Pago' : 'Pendente'}`}
+                        className={`rounded-lg px-2 py-1.5 text-left border transition-colors cursor-pointer min-w-[82px] ${
+                          isPaid
+                            ? 'bg-emerald-500 border-emerald-600 text-white'
+                            : 'bg-[#f6f7f9] border-[#d0d9e6] text-[#0f1f38] hover:border-[#eb5b29]'
+                        }`}
+                      >
+                        <div className="text-[9px] font-bold leading-tight truncate max-w-[100px]">
+                          {dateLabel} • {ch.lesson_index}/{ch.lesson_total}
+                        </div>
+                        <div
+                          className={`text-[9px] truncate max-w-[100px] ${
+                            isPaid ? 'text-white/90' : 'text-[#5a6577]'
+                          }`}
+                        >
+                          {tea ? tea.full_name.split(' ')[0] : 'Prof.'}
+                        </div>
+                        <div className="text-[10px] font-extrabold mt-0.5">
+                          {busy ? '...' : `R$ ${Math.round(Number(ch.amount))}`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
 
       {/* Última Seção da Página: EDITAR / SALVAR + ENVIAR CONTRATO + EMITIR COBRANÇA */}
       <div className="pt-4 border-t border-[#e5e9f0] flex flex-wrap items-center justify-between gap-2.5">
@@ -1379,6 +1569,92 @@ export function StudentEnrollmentForm({
           </div>
         )}
       </div>
+
+      {/* Modal de Motivo de Cancelamento (Churn) */}
+      {churnModalOpen && savedStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/40 backdrop-blur-[1.5px] animate-modal-backdrop">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 border border-[#d0d9e6] space-y-4 animate-modal-enter">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-amber-600" />
+                <h3 className="text-sm font-bold text-[#012d63]">Registrar Cancelamento (Churn)</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChurnModalOpen(false)}
+                className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#5a6577]">
+              Informe o motivo da inativação de{' '}
+              <strong className="text-[#0f1f38]">{savedStudent.full_name}</strong> para nossos
+              indicadores de retenção.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                  Motivo principal *
+                </label>
+                <select
+                  value={churnReasonId}
+                  onChange={(e) => setChurnReasonId(e.target.value)}
+                  className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#0f1f38]"
+                >
+                  <option value="">Selecione um motivo...</option>
+                  {churnReasons.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                  Data efetiva
+                </label>
+                <input
+                  type="date"
+                  value={churnDate}
+                  onChange={(e) => setChurnDate(e.target.value)}
+                  className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                  Observação (opcional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={churnNotes}
+                  onChange={(e) => setChurnNotes(e.target.value)}
+                  placeholder="Detalhes adicionais sobre a saída..."
+                  className="w-full rounded-xl border border-[#d0d9e6] bg-white p-2.5 text-xs"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#e5e9f0]">
+              <button
+                type="button"
+                onClick={() => setChurnModalOpen(false)}
+                className="rounded-xl border border-[#d0d9e6] px-4 py-2 text-xs font-bold text-[#5a6577] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={savingChurn || !churnReasonId}
+                onClick={handleConfirmChurn}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+              >
+                {savingChurn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Confirmar Inativação
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Confirmação: Enviar Contrato(s) PDF no WhatsApp do Responsável */}
       {contractModalOpen && savedStudent && (

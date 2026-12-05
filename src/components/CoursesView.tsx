@@ -1,11 +1,14 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Clock,
   Loader2,
   Lock,
   Plus,
   Save,
+  Search,
   Trash2,
   UserPlus,
   X,
@@ -17,25 +20,93 @@ import type {
   ClassSchedule,
   Course,
   Modality,
+  ProgramCourse,
   ReceiverType,
   Subject,
   Teacher,
 } from '../types/database.types';
 import { DAYS_OF_WEEK, MODALITY_LABELS } from '../utils/format';
 
-const MODALITIES: Modality[] = ['ENEM', 'SSA_1', 'SSA_2', 'SSA_3', 'PARTICULAR'];
+export interface CoursesViewProps {
+  onDirtyChange?: (dirty: boolean) => void;
+  registerSaveHandler?: (fn: (() => Promise<boolean>) | null) => void;
+}
 
-export function CoursesView() {
+const FALLBACK_COURSES: ProgramCourse[] = [
+  {
+    code: 'ENEM',
+    name: 'ENEM',
+    short_name: 'ENEM',
+    billing_group: 'ENEM',
+    receiver_type: 'teacher',
+    consolidate_billing: false,
+    has_combo_rules: true,
+    color: '#eb5b29',
+    position: 1,
+    active: true,
+  },
+  {
+    code: 'SSA_1',
+    name: 'SSA 1',
+    short_name: 'SSA 1',
+    billing_group: 'SSA',
+    receiver_type: 'hp',
+    consolidate_billing: true,
+    has_combo_rules: true,
+    color: '#012d63',
+    position: 2,
+    active: true,
+  },
+  {
+    code: 'SSA_2',
+    name: 'SSA 2',
+    short_name: 'SSA 2',
+    billing_group: 'SSA',
+    receiver_type: 'hp',
+    consolidate_billing: true,
+    has_combo_rules: true,
+    color: '#0a4388',
+    position: 3,
+    active: true,
+  },
+  {
+    code: 'SSA_3',
+    name: 'SSA 3',
+    short_name: 'SSA 3',
+    billing_group: 'SSA',
+    receiver_type: 'hp',
+    consolidate_billing: true,
+    has_combo_rules: true,
+    color: '#1459ad',
+    position: 4,
+    active: true,
+  },
+];
+
+interface SubjectSummary {
+  classCount: number;
+  activeModalities: string[];
+  classCodes: string[];
+}
+
+export function CoursesView({ onDirtyChange, registerSaveHandler }: CoursesViewProps) {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
+  const [programCourses, setProgramCourses] = useState<ProgramCourse[]>([]);
+  const [summaryMap, setSummaryMap] = useState<Record<string, SubjectSummary>>({});
+
+  // Navegação Lista Prévia -> Detalhe
+  const [search, setSearch] = useState('');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
   const [activeModality, setActiveModality] = useState<Modality>('ENEM');
 
   const [course, setCourse] = useState<Course | null>(null);
+  const [dirty, setDirty] = useState(false);
   const [linkedTeacherIds, setLinkedTeacherIds] = useState<string[]>([]);
   const [classes, setClasses] = useState<Array<ClassItem & { schedules: ClassSchedule[] }>>([]);
 
   const [loading, setLoading] = useState(true);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -57,33 +128,84 @@ export function CoursesView() {
   >({});
 
   useEffect(() => {
-    let active = true;
-    async function loadBase() {
-      setLoading(true);
-      const [subRes, teachRes] = await Promise.all([
-        admDb().from('subjects').select('*').eq('active', true).order('position'),
-        admDb().from('teachers').select('*').eq('active', true).order('full_name'),
-      ]);
-      if (!active) return;
-      const subs = (subRes.data ?? []) as Subject[];
-      setSubjects(subs);
-      setTeachers((teachRes.data ?? []) as Teacher[]);
-      if (subs.length > 0 && !selectedSubjectId) {
-        setSelectedSubjectId(subs[0].id);
-      }
-      setLoading(false);
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  async function loadBase() {
+    setLoading(true);
+    const [subRes, teachRes, pcRes, crsRes, clsRes] = await Promise.all([
+      admDb().from('subjects').select('*').eq('active', true).order('position'),
+      admDb().from('teachers').select('*').eq('active', true).order('full_name'),
+      admDb().from('program_courses').select('*').eq('active', true).order('position'),
+      admDb().from('courses').select('id, subject_id, modality, active'),
+      admDb().from('classes').select('id, course_id, code, active').eq('active', true),
+    ]);
+
+    const subs = (subRes.data ?? []) as Subject[];
+    setSubjects(subs);
+    setTeachers((teachRes.data ?? []) as Teacher[]);
+
+    const pcs =
+      pcRes.data && pcRes.data.length > 0 ? (pcRes.data as ProgramCourse[]) : FALLBACK_COURSES;
+    setProgramCourses(pcs);
+    if (pcs.length > 0 && !pcs.some((p) => p.code === activeModality)) {
+      setActiveModality(pcs[0].code);
     }
+
+    // Monta resumo por matéria para a lista prévia
+    const coursesList = (crsRes.data ?? []) as Array<{
+      id: string;
+      subject_id: string;
+      modality: string;
+      active: boolean;
+    }>;
+    const classesList = (clsRes.data ?? []) as Array<{
+      id: string;
+      course_id: string;
+      code: string;
+      active: boolean;
+    }>;
+
+    const courseById = new Map(coursesList.map((c) => [c.id, c]));
+    const nextSummary: Record<string, SubjectSummary> = {};
+    for (const s of subs) {
+      nextSummary[s.id] = { classCount: 0, activeModalities: [], classCodes: [] };
+    }
+
+    for (const cls of classesList) {
+      const c = courseById.get(cls.course_id);
+      if (!c || !nextSummary[c.subject_id]) continue;
+      if (c.modality === 'PARTICULAR') continue;
+      nextSummary[c.subject_id].classCount += 1;
+      if (!nextSummary[c.subject_id].activeModalities.includes(c.modality)) {
+        nextSummary[c.subject_id].activeModalities.push(c.modality);
+      }
+      nextSummary[c.subject_id].classCodes.push(cls.code);
+    }
+
+    setSummaryMap(nextSummary);
+    setLoading(false);
+  }
+
+  useEffect(() => {
     loadBase();
-    return () => {
-      active = false;
-    };
   }, []);
+
+  const programCourseMap = useMemo(
+    () => new Map(programCourses.map((pc) => [pc.code, pc])),
+    [programCourses]
+  );
 
   async function loadCourseDetails(subjectId: string, modality: Modality) {
     if (!subjectId) return;
+    setLoadingDetail(true);
     setFeedback(null);
+    setDirty(false);
 
-    // Garante existência do curso (subject x modality)
+    const pc = programCourseMap.get(modality);
+    const defaultReceiver: ReceiverType =
+      pc?.receiver_type ?? (modality.startsWith('SSA') ? 'hp' : 'teacher');
+
     let { data: cData } = await admDb()
       .from('courses')
       .select('*')
@@ -100,14 +222,17 @@ export function CoursesView() {
           enrollment_fee: 500,
           monthly_fee: 350,
           max_discount_pct: 20,
-          receiver_type: modality.startsWith('SSA') ? 'hp' : 'teacher',
+          receiver_type: defaultReceiver,
         })
         .select('*')
         .single();
       cData = created;
     }
 
-    if (!cData) return;
+    if (!cData) {
+      setLoadingDetail(false);
+      return;
+    }
     setCourse(cData as Course);
 
     const [ctRes, clsRes] = await Promise.all([
@@ -139,10 +264,11 @@ export function CoursesView() {
     } else {
       setClasses([]);
     }
+    setLoadingDetail(false);
   }
 
   useEffect(() => {
-    if (selectedSubjectId) {
+    if (selectedSubjectId && activeModality) {
       loadCourseDetails(selectedSubjectId, activeModality);
     }
   }, [selectedSubjectId, activeModality]);
@@ -161,29 +287,102 @@ export function CoursesView() {
         .single();
       if (error) throw error;
 
-      // Cria cursos padrão e combos para a nova matéria
-      await admDb().from('courses').insert(
-        MODALITIES.map((mod) => ({
-          subject_id: sub.id,
-          modality: mod,
-          enrollment_fee: 500,
-          monthly_fee: 350,
-          max_discount_pct: 20,
-          receiver_type: mod.startsWith('SSA') ? 'hp' : 'teacher',
-        }))
-      );
+      // Cria cursos padrão para todos os Cursos Dinâmicos ativos
+      if (programCourses.length > 0) {
+        await admDb().from('courses').insert(
+          programCourses.map((pc) => ({
+            subject_id: sub.id,
+            modality: pc.code,
+            enrollment_fee: 500,
+            monthly_fee: 350,
+            max_discount_pct: 20,
+            receiver_type: pc.receiver_type,
+          }))
+        );
+      }
 
       setSubjects((prev) => [...prev, sub as Subject]);
-      setSelectedSubjectId(sub.id);
+      setSummaryMap((prev) => ({
+        ...prev,
+        [sub.id]: { classCount: 0, activeModalities: [], classCodes: [] },
+      }));
       setNewSubCode('');
       setNewSubName('');
       setNewSubjectOpen(false);
+      setSelectedSubjectId(sub.id);
     } catch (err) {
       setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'Erro ao criar matéria.',
       });
     }
+  }
+
+  async function handleDeleteSubject(sub: Subject) {
+    setFeedback(null);
+    // Verifica integridade: matrículas ou itens de parcela vinculados a esta matéria
+    const { data: subCourses } = await admDb()
+      .from('courses')
+      .select('id')
+      .eq('subject_id', sub.id);
+    const courseIds = (subCourses ?? []).map((c) => c.id);
+
+    let enrollmentCount = 0;
+    if (courseIds.length > 0) {
+      const { count } = await admDb()
+        .from('enrollments')
+        .select('id', { count: 'exact', head: true })
+        .in('course_id', courseIds);
+      enrollmentCount = count ?? 0;
+    }
+
+    const { count: itemCount } = await admDb()
+      .from('installment_items')
+      .select('id', { count: 'exact', head: true })
+      .eq('subject_id', sub.id);
+
+    if (enrollmentCount > 0 || (itemCount ?? 0) > 0) {
+      const confirmArchive = window.confirm(
+        `A matéria "${sub.name}" já possui histórico (${enrollmentCount} matrícula(s)). Para manter a integridade financeira e das atas, ela será ARQUIVADA (oculta para novos cadastros). Deseja arquivar?`
+      );
+      if (!confirmArchive) return;
+
+      const { error } = await admDb()
+        .from('subjects')
+        .update({ active: false })
+        .eq('id', sub.id);
+      if (error) {
+        setFeedback({ type: 'err', text: error.message });
+        return;
+      }
+      setSubjects((prev) => prev.filter((s) => s.id !== sub.id));
+      if (selectedSubjectId === sub.id) setSelectedSubjectId(null);
+      setFeedback({ type: 'ok', text: `Matéria "${sub.name}" arquivada com segurança.` });
+      return;
+    }
+
+    const confirmDelete = window.confirm(
+      `Excluir definitivamente a matéria "${sub.name}" (${sub.code}) e suas turmas sem matrículas?`
+    );
+    if (!confirmDelete) return;
+
+    // Remove cursos (que cascateiam classes/schedules/course_teachers) e depois a matéria
+    if (courseIds.length > 0) {
+      const { error: crsDelErr } = await admDb().from('courses').delete().in('id', courseIds);
+      if (crsDelErr) {
+        setFeedback({ type: 'err', text: crsDelErr.message });
+        return;
+      }
+    }
+    const { error: subDelErr } = await admDb().from('subjects').delete().eq('id', sub.id);
+    if (subDelErr) {
+      setFeedback({ type: 'err', text: subDelErr.message });
+      return;
+    }
+
+    setSubjects((prev) => prev.filter((s) => s.id !== sub.id));
+    if (selectedSubjectId === sub.id) setSelectedSubjectId(null);
+    setFeedback({ type: 'ok', text: `Matéria "${sub.name}" excluída definitivamente.` });
   }
 
   async function handleAddTeacher(teacherId: string) {
@@ -220,12 +419,19 @@ export function CoursesView() {
     }
     setNewClassCode('');
     setNewClassName('');
-    await loadCourseDetails(selectedSubjectId, activeModality);
+    if (selectedSubjectId) {
+      await loadCourseDetails(selectedSubjectId, activeModality);
+      await loadBase();
+    }
   }
 
   async function handleDeleteClass(classId: string) {
+    if (!window.confirm('Remover esta turma e seus horários?')) return;
     await admDb().from('classes').delete().eq('id', classId);
-    await loadCourseDetails(selectedSubjectId, activeModality);
+    if (selectedSubjectId) {
+      await loadCourseDetails(selectedSubjectId, activeModality);
+      await loadBase();
+    }
   }
 
   async function handleAddSchedule(classId: string) {
@@ -244,189 +450,600 @@ export function CoursesView() {
       setFeedback({ type: 'err', text: error.message });
       return;
     }
-    await loadCourseDetails(selectedSubjectId, activeModality);
+    if (selectedSubjectId) {
+      await loadCourseDetails(selectedSubjectId, activeModality);
+    }
   }
 
   async function handleDeleteSchedule(scheduleId: string) {
     await admDb().from('class_schedules').delete().eq('id', scheduleId);
-    await loadCourseDetails(selectedSubjectId, activeModality);
+    if (selectedSubjectId) {
+      await loadCourseDetails(selectedSubjectId, activeModality);
+    }
   }
 
-  async function handleSaveCourse(e: FormEvent) {
-    e.preventDefault();
-    if (!course) return;
+  async function saveCourseParams(): Promise<boolean> {
+    if (!course) return true;
     setSaving(true);
     setFeedback(null);
+    const { error } = await admDb()
+      .from('courses')
+      .update({
+        enrollment_fee: Number(course.enrollment_fee) || 0,
+        monthly_fee: Number(course.monthly_fee) || 0,
+        max_discount_pct: Number(course.max_discount_pct) || 0,
+        receiver_type: course.receiver_type,
+        payout_recipient_teacher_id: course.payout_recipient_teacher_id || null,
+      })
+      .eq('id', course.id);
+    setSaving(false);
 
-    try {
-      const { error } = await admDb()
-        .from('courses')
-        .update({
-          enrollment_fee: Number(course.enrollment_fee) || 0,
-          monthly_fee: Number(course.monthly_fee) || 0,
-          max_discount_pct: Number(course.max_discount_pct) || 0,
-          receiver_type: course.receiver_type,
-          payout_recipient_teacher_id: course.payout_recipient_teacher_id || null,
-        })
-        .eq('id', course.id);
-      if (error) throw error;
-      setFeedback({ type: 'ok', text: `Modalidade ${MODALITY_LABELS[activeModality]} salva!` });
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao salvar modalidade.',
-      });
-    } finally {
-      setSaving(false);
+    if (error) {
+      setFeedback({ type: 'err', text: error.message });
+      return false;
     }
+    setDirty(false);
+    setFeedback({ type: 'ok', text: 'Parâmetros do curso salvos com sucesso!' });
+    return true;
+  }
+
+  useEffect(() => {
+    registerSaveHandler?.(selectedSubjectId ? saveCourseParams : null);
+    return () => registerSaveHandler?.(null);
+  });
+
+  const filteredSubjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return subjects;
+    return subjects.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.code.toLowerCase().includes(q) ||
+        (summaryMap[s.id]?.classCodes ?? []).some((c) => c.toLowerCase().includes(q))
+    );
+  }, [subjects, search, summaryMap]);
+
+  const currentSubject = subjects.find((s) => s.id === selectedSubjectId) ?? null;
+
+  function getCourseLabel(code: string) {
+    return programCourseMap.get(code)?.short_name || MODALITY_LABELS[code] || code;
   }
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center py-16 text-sm text-[#5a6577] gap-2">
+      <div className="flex items-center justify-center py-16 text-[#5a6577] gap-2 text-sm">
         <Loader2 className="h-5 w-5 animate-spin text-[#012d63]" />
-        Carregando cursos e matérias...
+        Carregando matérias e turmas...
       </div>
     );
   }
 
-  const isSsa = activeModality.startsWith('SSA');
-  const linkedTeachers = teachers.filter((t) => linkedTeacherIds.includes(t.id));
-  const availableTeachers = teachers.filter((t) => !linkedTeacherIds.includes(t.id));
-
-  return (
-    <div className="space-y-5">
-      {/* Seletor de Matéria + Nova Matéria */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-        <select
-          value={selectedSubjectId}
-          onChange={(e) => setSelectedSubjectId(e.target.value)}
-          className="flex-1 rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3.5 py-2.5 text-sm font-bold text-[#012d63] focus:border-[#012d63] focus:bg-white focus:outline-none"
-        >
-          {subjects.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} ({s.code})
-            </option>
-          ))}
-        </select>
-
-        <button
-          type="button"
-          onClick={() => setNewSubjectOpen(true)}
-          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#012d63] text-[#012d63] hover:bg-[#012d63] hover:text-white px-3.5 py-2.5 text-xs font-bold uppercase transition-colors cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          Nova Matéria
-        </button>
-      </div>
-
-      {/* Abas de Modalidade */}
-      <div className="flex flex-wrap gap-1.5 p-1 rounded-2xl bg-[#f6f7f9] border border-[#e5e9f0]">
-        {MODALITIES.map((mod) => (
+  // =========================================================================
+  // VISÃO 1: LISTA PRÉVIA DE MATÉRIAS E TURMAS (padrão Cadastro de Alunos)
+  // =========================================================================
+  if (!selectedSubjectId || !currentSubject) {
+    return (
+      <div className="space-y-4 animate-view-in">
+        {/* Barra de busca + Nova Matéria */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-[#8a94a6] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar matéria, sigla ou código de turma..."
+              className="w-full rounded-xl border border-[#d0d9e6] bg-white pl-9 pr-3 py-2.5 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+            />
+          </div>
           <button
-            key={mod}
             type="button"
-            onClick={() => setActiveModality(mod)}
-            className={`flex-1 min-w-[76px] rounded-xl px-3 py-2 text-xs font-bold transition-all cursor-pointer ${
-              activeModality === mod
-                ? 'bg-[#012d63] text-white shadow-xs'
-                : 'text-[#5a6577] hover:text-[#012d63]'
+            onClick={() => setNewSubjectOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-4 py-2.5 text-xs font-bold transition-colors cursor-pointer shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            Nova Matéria
+          </button>
+        </div>
+
+        {/* Dica de organização (Cursos em Configurações) */}
+        <div className="rounded-xl border border-[#d8e0ec] bg-white px-3.5 py-2.5 text-xs text-[#5a6577] flex items-center justify-between gap-2">
+          <span>
+            Cursos ativos:{' '}
+            <strong className="text-[#012d63]">
+              {programCourses.map((pc) => pc.short_name).join(' • ')}
+            </strong>
+          </span>
+          <span className="text-[11px] text-[#8a94a6] hidden sm:inline">
+            Gerencie cursos em Configurações
+          </span>
+        </div>
+
+        {feedback && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
+              feedback.type === 'ok'
+                ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                : 'bg-red-50 border border-red-200 text-red-700'
             }`}
           >
-            {MODALITY_LABELS[mod]}
-          </button>
-        ))}
-      </div>
+            {feedback.type === 'ok' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+            <span>{feedback.text}</span>
+          </div>
+        )}
 
-      {course && (
-        <form onSubmit={handleSaveCourse} className="space-y-5">
-          {/* Professores vinculados */}
-          <section className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-3">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
-              Professores Vinculados
-            </p>
-
-            <div className="flex flex-wrap gap-2">
-              {linkedTeachers.map((t) => (
-                <span
-                  key={t.id}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#e5e9f0] pl-3 pr-2 py-1 text-xs font-semibold text-[#0f1f38]"
+        {/* Lista de Matérias */}
+        <div className="space-y-2.5">
+          {filteredSubjects.length === 0 ? (
+            <div className="hp-card p-8 text-center text-xs text-[#8a94a6]">
+              Nenhuma matéria encontrada.
+            </div>
+          ) : (
+            filteredSubjects.map((sub) => {
+              const info = summaryMap[sub.id] || {
+                classCount: 0,
+                activeModalities: [],
+                classCodes: [],
+              };
+              return (
+                <div
+                  key={sub.id}
+                  className="hp-card px-4 py-3.5 flex items-center justify-between gap-3 hover:border-[#012d63]/50 transition-colors"
                 >
-                  {t.full_name}
                   <button
                     type="button"
-                    onClick={() => handleRemoveTeacher(t.id)}
-                    className="text-[#8a94a6] hover:text-red-600 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </span>
-              ))}
-
-              {availableTeachers.length > 0 && (
-                <div className="inline-flex items-center gap-1">
-                  <UserPlus className="h-3.5 w-3.5 text-[#eb5b29]" />
-                  <select
-                    defaultValue=""
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        handleAddTeacher(e.target.value);
-                        e.target.value = '';
-                      }
+                    onClick={() => {
+                      setFeedback(null);
+                      setSelectedSubjectId(sub.id);
                     }}
-                    className="rounded-full border border-dashed border-[#012d63]/40 bg-white px-3 py-1 text-xs font-semibold text-[#012d63] cursor-pointer"
+                    className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
                   >
-                    <option value="">+ Adicionar professor</option>
-                    {availableTeachers.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.full_name}
-                      </option>
-                    ))}
+                    <div
+                      className="h-10 w-10 rounded-xl flex items-center justify-center text-white text-xs font-extrabold shrink-0"
+                      style={{ backgroundColor: sub.color }}
+                    >
+                      {sub.code}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-sm font-bold text-[#012d63] truncate">{sub.name}</p>
+                        <span className="rounded-full bg-[#f6f7f9] border border-[#d8e0ec] px-2 py-0.5 text-[10px] font-bold text-[#5a6577]">
+                          {info.classCount} {info.classCount === 1 ? 'turma' : 'turmas'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                        {info.activeModalities.length > 0 ? (
+                          info.activeModalities.map((mod) => (
+                            <span
+                              key={mod}
+                              className="rounded-md bg-[#012d63]/8 px-1.5 py-0.5 text-[10px] font-bold text-[#012d63]"
+                            >
+                              {getCourseLabel(mod)}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[11px] text-[#8a94a6]">
+                            Sem turmas cadastradas ainda — clique para configurar
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeedback(null);
+                        setSelectedSubjectId(sub.id);
+                      }}
+                      className="rounded-xl border border-[#d0d9e6] bg-[#f6f7f9] hover:bg-[#012d63] hover:text-white hover:border-[#012d63] px-3 py-1.5 text-xs font-bold text-[#012d63] transition-colors cursor-pointer"
+                    >
+                      Gerenciar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSubject(sub)}
+                      title="Excluir ou arquivar matéria"
+                      className="p-2 rounded-xl text-[#8a94a6] hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Modal Nova Matéria */}
+        {newSubjectOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#012d63]/35 backdrop-blur-[1.5px] p-4 animate-modal-backdrop">
+            <form
+              onSubmit={handleCreateSubject}
+              className="w-full max-w-md rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#012d63] flex items-center gap-2">
+                  <BookOpen className="h-4 w-4 text-[#eb5b29]" />
+                  Nova Matéria / Disciplina
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setNewSubjectOpen(false)}
+                  className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                    Sigla
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={newSubCode}
+                    onChange={(e) => setNewSubCode(e.target.value.toUpperCase())}
+                    placeholder="EX: ING"
+                    className="w-full rounded-xl border border-[#d0d9e6] px-3 py-2 text-sm uppercase font-bold"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                    Nome da Matéria
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newSubName}
+                    onChange={(e) => setNewSubName(e.target.value)}
+                    placeholder="Ex: Inglês, Redação..."
+                    className="w-full rounded-xl border border-[#d0d9e6] px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-[#5a6577]">Cor de identificação</label>
+                <input
+                  type="color"
+                  value={newSubColor}
+                  onChange={(e) => setNewSubColor(e.target.value)}
+                  className="h-8 w-12 rounded-lg border border-[#d0d9e6] cursor-pointer"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#e5e9f0]">
+                <button
+                  type="button"
+                  onClick={() => setNewSubjectOpen(false)}
+                  className="rounded-xl border border-[#d0d9e6] px-4 py-2 text-xs font-bold text-[#5a6577] cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-4 py-2 text-xs font-bold cursor-pointer"
+                >
+                  Criar Matéria
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VISÃO 2: DETALHE DA MATÉRIA (Abas Dinâmicas de Cursos + Turmas/Horários)
+  // =========================================================================
+  return (
+    <div className="space-y-4 animate-view-in">
+      {/* Cabeçalho com voltar */}
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setDirty(false);
+            setSelectedSubjectId(null);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[#d0d9e6] bg-white hover:bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#012d63] transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Lista de Matérias
+        </button>
+
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="h-7 px-2.5 rounded-lg text-white text-xs font-extrabold inline-flex items-center"
+            style={{ backgroundColor: currentSubject.color }}
+          >
+            {currentSubject.code}
+          </span>
+          <h3 className="text-sm font-bold text-[#012d63] truncate">{currentSubject.name}</h3>
+        </div>
+      </div>
+
+      {/* Abas Dinâmicas dos Cursos (sem Particular) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+        {programCourses.map((pc) => {
+          const active = activeModality === pc.code;
+          return (
+            <button
+              key={pc.code}
+              type="button"
+              onClick={() => setActiveModality(pc.code)}
+              className={`rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#012d63] text-white border-[#012d63]'
+                  : 'bg-white text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
+              }`}
+            >
+              {pc.name}
+            </button>
+          );
+        })}
+      </div>
+
+      {loadingDetail || !course ? (
+        <div className="hp-card p-10 flex items-center justify-center gap-2 text-xs text-[#5a6577]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#012d63]" />
+          Carregando detalhes de {getCourseLabel(activeModality)}...
+        </div>
+      ) : (
+        <>
+          {/* Parâmetros Financeiros do Curso */}
+          <section className="hp-card overflow-hidden">
+            <div className="hp-card-header">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
+                Valores e Recebimento — {currentSubject.name} ({getCourseLabel(activeModality)})
+              </span>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                    Taxa Matrícula
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={course.enrollment_fee}
+                    onChange={(e) => {
+                      setCourse({ ...course, enrollment_fee: Number(e.target.value) });
+                      setDirty(true);
+                    }}
+                    className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-semibold text-[#0f1f38]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                    Mensalidade (1 mat.)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={course.monthly_fee}
+                    onChange={(e) => {
+                      setCourse({ ...course, monthly_fee: Number(e.target.value) });
+                      setDirty(true);
+                    }}
+                    className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-semibold text-[#0f1f38]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                    Desc. Máximo (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="5"
+                    min="0"
+                    max="100"
+                    value={course.max_discount_pct}
+                    onChange={(e) => {
+                      setCourse({ ...course, max_discount_pct: Number(e.target.value) });
+                      setDirty(true);
+                    }}
+                    className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-semibold text-[#0f1f38]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                    Recebedor
+                  </label>
+                  <select
+                    value={course.receiver_type}
+                    onChange={(e) => {
+                      setCourse({ ...course, receiver_type: e.target.value as ReceiverType });
+                      setDirty(true);
+                    }}
+                    className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-bold text-[#012d63]"
+                  >
+                    <option value="hp">Caixa HP (Gateway)</option>
+                    <option value="teacher">Pix Professor</option>
                   </select>
                 </div>
-              )}
-            </div>
+              </div>
 
-            {/* Quando SSA tem 2+ professores: define quem recebe o repasse integral */}
-            {isSsa && linkedTeachers.length > 1 && (
-              <div className="pt-2 border-t border-[#e5e9f0]">
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Professor recebedor do repasse SSA (ele distribui aos demais)
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
+                  Professor Titular / Recebedor de PIX ou Repasse
                 </label>
                 <select
                   value={course.payout_recipient_teacher_id || ''}
-                  onChange={(e) =>
-                    setCourse({ ...course, payout_recipient_teacher_id: e.target.value || null })
-                  }
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-xs font-semibold text-[#0f1f38]"
+                  onChange={(e) => {
+                    setCourse({
+                      ...course,
+                      payout_recipient_teacher_id: e.target.value || null,
+                    });
+                    setDirty(true);
+                  }}
+                  className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#0f1f38]"
                 >
-                  <option value="">Selecione o recebedor principal</option>
-                  {linkedTeachers.map((t) => (
+                  <option value="">— Selecionar professor titular —</option>
+                  {teachers.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.full_name}
                     </option>
                   ))}
                 </select>
               </div>
-            )}
+
+              {feedback && (
+                <div
+                  className={`rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 ${
+                    feedback.type === 'ok'
+                      ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                      : 'bg-red-50 border border-red-200 text-red-700'
+                  }`}
+                >
+                  {feedback.type === 'ok' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+                  <span>{feedback.text}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => saveCourseParams()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                Salvar Parâmetros
+              </button>
+            </div>
           </section>
 
-          {/* Turmas e Horários Estruturados */}
-          <section className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
-              <Clock className="h-4 w-4 text-[#eb5b29]" />
-              Turmas e Horários ({MODALITY_LABELS[activeModality]})
+          {/* Professores Vinculados */}
+          <section className="hp-card overflow-hidden">
+            <div className="hp-card-header">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
+                Professores Vinculados
+              </span>
             </div>
+            <div className="p-4 space-y-3">
+              <div className="flex flex-wrap gap-2">
+                {linkedTeacherIds.length === 0 ? (
+                  <span className="text-xs text-[#8a94a6]">Nenhum professor vinculado ainda.</span>
+                ) : (
+                  linkedTeacherIds.map((tid) => {
+                    const t = teachers.find((x) => x.id === tid);
+                    return (
+                      <span
+                        key={tid}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#f6f7f9] border border-[#d0d9e6] px-3 py-1 text-xs font-semibold text-[#012d63]"
+                      >
+                        {t?.full_name || 'Professor'}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTeacher(tid)}
+                          className="text-[#8a94a6] hover:text-red-600 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    );
+                  })
+                )}
+              </div>
 
-            {activeModality === 'PARTICULAR' ? (
-              <p className="text-xs italic text-[#5a6577] bg-white rounded-xl border border-[#e5e9f0] px-3.5 py-3">
-                Horários de aulas particulares são agendados sob demanda diretamente no Calendário
-                ou pelo Assistente Conversacional.
-              </p>
-            ) : (
-              <>
-                <div className="space-y-2.5">
+              <div className="flex items-center gap-2">
+                <UserPlus className="h-4 w-4 text-[#8a94a6] shrink-0" />
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      handleAddTeacher(e.target.value);
+                      e.target.value = '';
+                    }
+                  }}
+                  className="flex-1 rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#0f1f38]"
+                >
+                  <option value="">+ Vincular professor a esta matéria/curso...</option>
+                  {teachers
+                    .filter((t) => !linkedTeacherIds.includes(t.id))
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.full_name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+          </section>
+
+          {/* Turmas & Horários */}
+          <section className="hp-card overflow-hidden">
+            <div className="hp-card-header">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#012d63] flex items-center gap-1.5">
+                <Lock className="h-3.5 w-3.5 text-[#eb5b29]" />
+                Turmas & Horários Fixos (alimentam Calendário e Ata)
+              </span>
+            </div>
+            <div className="p-4 space-y-4">
+              {/* Nova Turma */}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-3 rounded-xl bg-[#f6f7f9] border border-[#d8e0ec]">
+                <input
+                  type="text"
+                  value={newClassCode}
+                  onChange={(e) => setNewClassCode(e.target.value.toUpperCase())}
+                  placeholder="Código (ex: QUI-1)"
+                  className="rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-bold uppercase"
+                />
+                <input
+                  type="text"
+                  value={newClassName}
+                  onChange={(e) => setNewClassName(e.target.value)}
+                  placeholder="Descrição (opcional)"
+                  className="rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs"
+                />
+                <select
+                  value={newClassTeacherId}
+                  onChange={(e) => setNewClassTeacherId(e.target.value)}
+                  className="rounded-xl border border-[#d0d9e6] bg-white px-2.5 py-2 text-xs font-semibold text-[#012d63]"
+                >
+                  <option value="">Professor da turma</option>
+                  {teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.full_name}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-1.5">
+                  <select
+                    value={newClassFormat}
+                    onChange={(e) => setNewClassFormat(e.target.value as ClassFormat)}
+                    className="flex-1 rounded-xl border border-[#d0d9e6] bg-white px-2 py-2 text-xs"
+                  >
+                    <option value="presencial">Presencial</option>
+                    <option value="online">Online</option>
+                    <option value="hibrido">Híbrido</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleAddClass}
+                    disabled={!newClassCode.trim()}
+                    className="rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white px-3 py-2 text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    + Turma
+                  </button>
+                </div>
+              </div>
+
+              {/* Lista de Turmas */}
+              {classes.length === 0 ? (
+                <p className="text-xs text-[#8a94a6] text-center py-4">
+                  Nenhuma turma cadastrada para {currentSubject.name} — {getCourseLabel(activeModality)}.
+                </p>
+              ) : (
+                <div className="space-y-3">
                   {classes.map((cls) => {
+                    const clsTeacher = teachers.find((t) => t.id === cls.teacher_id);
                     const draft = scheduleDraft[cls.id] || {
                       day: 1,
                       start: '14:00',
@@ -435,39 +1052,42 @@ export function CoursesView() {
                     return (
                       <div
                         key={cls.id}
-                        className="rounded-xl bg-white border border-[#e5e9f0] p-3 space-y-2.5"
+                        className="rounded-xl border border-[#d8e0ec] bg-white p-3.5 space-y-3"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div>
-                            <span className="inline-block rounded-md bg-[#012d63] text-white px-2 py-0.5 text-[11px] font-bold mr-2">
-                              {cls.code}
-                            </span>
-                            <span className="text-xs font-semibold text-[#0f1f38]">{cls.name}</span>
-                            <span className="ml-2 text-[10px] uppercase font-semibold text-[#8a94a6]">
-                              ({cls.format})
-                            </span>
+                            <p className="text-xs font-extrabold text-[#012d63]">
+                              {cls.code}{' '}
+                              {cls.name !== cls.code && (
+                                <span className="font-semibold text-[#5a6577]">— {cls.name}</span>
+                              )}
+                            </p>
+                            <p className="text-[11px] text-[#5a6577]">
+                              {clsTeacher ? `Prof. ${clsTeacher.full_name}` : 'Sem professor'} •{' '}
+                              {cls.format}
+                            </p>
                           </div>
                           <button
                             type="button"
                             onClick={() => handleDeleteClass(cls.id)}
-                            className="p-1 text-[#8a94a6] hover:text-red-600 cursor-pointer"
-                            title="Remover turma"
+                            className="p-1.5 rounded-lg text-[#8a94a6] hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                            title="Excluir turma"
                           >
-                            <Trash2 className="h-4 w-4" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
 
-                        {/* Horários da turma */}
+                        {/* Horários cadastrados */}
                         <div className="flex flex-wrap gap-1.5">
                           {cls.schedules.map((sch) => {
-                            const dayLabel =
-                              DAYS_OF_WEEK.find((d) => d.value === sch.day_of_week)?.short ?? '';
+                            const dayObj = DAYS_OF_WEEK.find((d) => d.value === sch.day_of_week);
                             return (
                               <span
                                 key={sch.id}
-                                className="inline-flex items-center gap-1 rounded-lg bg-[#f6f7f9] border border-[#e5e9f0] px-2 py-1 text-[11px] font-semibold text-[#0f1f38]"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#f6f7f9] border border-[#d8e0ec] px-2.5 py-1 text-[11px] font-semibold text-[#0f1f38]"
                               >
-                                {dayLabel} {sch.start_time.slice(0, 5)}–{sch.end_time.slice(0, 5)}
+                                <Clock className="h-3 w-3 text-[#eb5b29]" />
+                                {dayObj?.short} {sch.start_time.slice(0, 5)}–{sch.end_time.slice(0, 5)}
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteSchedule(sch.id)}
@@ -481,16 +1101,16 @@ export function CoursesView() {
                         </div>
 
                         {/* Adicionar horário */}
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#edf1f6]">
                           <select
                             value={draft.day}
                             onChange={(e) =>
-                              setScheduleDraft((p) => ({
-                                ...p,
+                              setScheduleDraft((prev) => ({
+                                ...prev,
                                 [cls.id]: { ...draft, day: Number(e.target.value) },
                               }))
                             }
-                            className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-2 py-1 text-xs font-medium"
+                            className="rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] px-2.5 py-1.5 text-xs font-semibold text-[#012d63]"
                           >
                             {DAYS_OF_WEEK.map((d) => (
                               <option key={d.value} value={d.value}>
@@ -502,29 +1122,29 @@ export function CoursesView() {
                             type="time"
                             value={draft.start}
                             onChange={(e) =>
-                              setScheduleDraft((p) => ({
-                                ...p,
+                              setScheduleDraft((prev) => ({
+                                ...prev,
                                 [cls.id]: { ...draft, start: e.target.value },
                               }))
                             }
-                            className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-2 py-1 text-xs"
+                            className="rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] px-2 py-1.5 text-xs"
                           />
-                          <span className="text-xs text-[#8a94a6]">às</span>
+                          <span className="text-xs text-[#8a94a6]">até</span>
                           <input
                             type="time"
                             value={draft.end}
                             onChange={(e) =>
-                              setScheduleDraft((p) => ({
-                                ...p,
+                              setScheduleDraft((prev) => ({
+                                ...prev,
                                 [cls.id]: { ...draft, end: e.target.value },
                               }))
                             }
-                            className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-2 py-1 text-xs"
+                            className="rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] px-2 py-1.5 text-xs"
                           />
                           <button
                             type="button"
                             onClick={() => handleAddSchedule(cls.id)}
-                            className="rounded-lg bg-[#012d63]/10 hover:bg-[#012d63] hover:text-white text-[#012d63] px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer"
+                            className="rounded-lg bg-[#012d63] hover:bg-[#001f47] text-white px-3 py-1.5 text-xs font-bold cursor-pointer"
                           >
                             + Horário
                           </button>
@@ -533,225 +1153,10 @@ export function CoursesView() {
                     );
                   })}
                 </div>
-
-                {/* Criar nova turma */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#e5e9f0]">
-                  <input
-                    type="text"
-                    placeholder="Código (ex: QUI1)"
-                    value={newClassCode}
-                    onChange={(e) => setNewClassCode(e.target.value)}
-                    className="rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-xs font-semibold uppercase"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Descrição (opcional)"
-                    value={newClassName}
-                    onChange={(e) => setNewClassName(e.target.value)}
-                    className="rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-xs"
-                  />
-                  <select
-                    value={newClassFormat}
-                    onChange={(e) => setNewClassFormat(e.target.value as ClassFormat)}
-                    className="rounded-xl border border-[#e5e9f0] bg-white px-2.5 py-2 text-xs"
-                  >
-                    <option value="presencial">Presencial</option>
-                    <option value="online">Online</option>
-                    <option value="hibrido">Híbrido</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleAddClass}
-                    disabled={!newClassCode.trim()}
-                    className="rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white px-3 py-2 text-xs font-bold cursor-pointer"
-                  >
-                    + Adicionar Turma
-                  </button>
-                </div>
-                {linkedTeachers.length > 0 && (
-                  <select
-                    value={newClassTeacherId}
-                    onChange={(e) => setNewClassTeacherId(e.target.value)}
-                    className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-1.5 text-xs text-[#5a6577]"
-                  >
-                    <option value="">Professor titular da nova turma (opcional)</option>
-                    {linkedTeachers.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.full_name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </>
-            )}
-          </section>
-
-          {/* Financeiro da Modalidade */}
-          <section className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-3">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
-              Financeiro da Modalidade
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Taxa Matrícula (R$)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={course.enrollment_fee}
-                  onChange={(e) =>
-                    setCourse({ ...course, enrollment_fee: Number(e.target.value) })
-                  }
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm font-semibold"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Mensalidade 1 Matéria (R$)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={course.monthly_fee}
-                  onChange={(e) => setCourse({ ...course, monthly_fee: Number(e.target.value) })}
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm font-semibold"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Desconto Máx. (%)
-                </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  max="100"
-                  value={course.max_discount_pct}
-                  onChange={(e) =>
-                    setCourse({ ...course, max_discount_pct: Number(e.target.value) })
-                  }
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm font-semibold"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-4 pt-1">
-              <span className="text-xs font-semibold text-[#5a6577]">Recebedor:</span>
-              {(['teacher', 'hp'] as ReceiverType[]).map((rec) => (
-                <label
-                  key={rec}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0f1f38] cursor-pointer"
-                >
-                  <input
-                    type="radio"
-                    name="receiver_type"
-                    checked={course.receiver_type === rec}
-                    onChange={() => setCourse({ ...course, receiver_type: rec })}
-                    className="accent-[#eb5b29]"
-                  />
-                  {rec === 'hp' ? 'HP Academy (Caixa Real)' : 'Professor (Parceiro)'}
-                </label>
-              ))}
+              )}
             </div>
           </section>
-
-          {/* Placeholder Fase 2: Materiais PDF */}
-          <div className="rounded-xl border border-dashed border-[#cbd5e1] bg-[#f6f7f9] px-4 py-3 flex items-center gap-2.5 text-xs text-[#8a94a6]">
-            <Lock className="h-4 w-4 shrink-0" />
-            <span>
-              <strong>Materiais (PDF):</strong> Em breve — Biblioteca de apostilas da modalidade
-              (Fase 2)
-            </span>
-          </div>
-
-          {feedback && (
-            <div
-              className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
-                feedback.type === 'ok'
-                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
-                  : 'bg-red-50 border border-red-200 text-red-700'
-              }`}
-            >
-              {feedback.type === 'ok' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-              <span>{feedback.text}</span>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white font-semibold py-3 text-sm shadow-md shadow-[#eb5b29]/20 disabled:opacity-60 transition-all cursor-pointer"
-          >
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            Salvar Modalidade
-          </button>
-        </form>
-      )}
-
-      {/* Modal: Nova Matéria */}
-      {newSubjectOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/45 backdrop-blur-[2px]">
-          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl border border-[#e5e9f0]">
-            <h3 className="text-base font-bold text-[#012d63] mb-4">Nova Matéria</h3>
-            <form onSubmit={handleCreateSubject} className="space-y-3.5">
-              <div>
-                <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
-                  Sigla (ex: ING, HUM)
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={6}
-                  value={newSubCode}
-                  onChange={(e) => setNewSubCode(e.target.value.toUpperCase())}
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-sm font-bold uppercase"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
-                  Nome da Matéria
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newSubName}
-                  onChange={(e) => setNewSubName(e.target.value)}
-                  placeholder="Ex: Inglês, Ciências Humanas"
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold uppercase text-[#5a6577] mb-1">
-                  Cor de identificação
-                </label>
-                <input
-                  type="color"
-                  value={newSubColor}
-                  onChange={(e) => setNewSubColor(e.target.value)}
-                  className="h-9 w-20 rounded-lg border border-[#e5e9f0] cursor-pointer"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setNewSubjectOpen(false)}
-                  className="rounded-xl px-4 py-2 text-xs font-semibold text-[#5a6577] hover:bg-[#f6f7f9] cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-4 py-2 text-xs font-bold cursor-pointer"
-                >
-                  Criar Matéria
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        </>
       )}
     </div>
   );

@@ -101,13 +101,15 @@ async function getSecretValue(key, envFallback) {
 }
 
 async function getSecretsStatus() {
-  const [openrouter, asaas] = await Promise.all([
+  const [openrouter, asaas, pagbank] = await Promise.all([
     getSecretValue('openrouter_api_key', process.env.OPENROUTER_API_KEY),
     getSecretValue('asaas_api_key', process.env.ASAAS_API_KEY),
+    getSecretValue('pagbank_token', process.env.PAGBANK_TOKEN),
   ]);
   return {
     openrouter_configured: Boolean(openrouter),
     asaas_configured: Boolean(asaas),
+    pagbank_configured: Boolean(pagbank),
   };
 }
 
@@ -179,7 +181,13 @@ async function buildDatabaseContextSnapshot() {
   };
 }
 
-async function runOpenRouterAssistant({ userMessage, history = [], attachmentDataUrl, context }) {
+async function runOpenRouterAssistant({
+  userMessage,
+  history = [],
+  rollingSummary = '',
+  attachmentDataUrl,
+  context,
+}) {
   const apiKey = await getSecretValue('openrouter_api_key', process.env.OPENROUTER_API_KEY);
   if (!apiKey) {
     throw new Error(
@@ -218,12 +226,13 @@ FORMATO DE RESPOSTA OBRIGATÓRIO (JSON puro, sem markdown fora do JSON):
   }
 }
 
+${rollingSummary ? `\nRESUMO DO CONTEXTO ANTERIOR DESTA CONVERSA:\n${rollingSummary}\n` : ''}
 CONTEXTO_BD:
 ${JSON.stringify(context)}`;
 
   const messages = [
     { role: 'system', content: systemPrompt },
-    ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+    ...history.slice(-12).map((m) => ({ role: m.role, content: m.content })),
   ];
 
   if (attachmentDataUrl && typeof attachmentDataUrl === 'string') {
@@ -623,6 +632,30 @@ async function handleApi(req, res, pathname) {
   if (pathname === '/api/asaas/webhook' && req.method === 'POST') {
     return handleAsaasWebhook(req, res);
   }
+  if (pathname === '/api/webhooks/pagbank' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const refId = body?.reference_id || body?.id || null;
+    const charges = Array.isArray(body?.charges) ? body.charges : [];
+    const isPaid =
+      body?.status === 'PAID' ||
+      charges.some((c) => c?.status === 'PAID' || c?.status === 'AUTHORIZED');
+
+    if (refId && isPaid) {
+      await supabaseRest(
+        'adm',
+        `installments?gateway_payment_id=eq.${encodeURIComponent(String(refId))}`,
+        {
+          method: 'PATCH',
+          body: {
+            status: 'paid',
+            paid_at: new Date().toISOString(),
+            paid_via: 'pagbank_webhook',
+          },
+        }
+      );
+    }
+    return sendJson(res, 200, { received: true });
+  }
   if (pathname === '/api/whatsapp/team-webhook' && req.method === 'POST') {
     return handleTeamWhatsAppWebhook(req, res);
   }
@@ -644,19 +677,198 @@ async function handleApi(req, res, pathname) {
   }
 
   // ---------------------------------------------------------------------------
-  // Assistente Conversacional IA (OpenRouter)
+  // Assistente Conversacional IA (OpenRouter + Memória Persistente)
   // ---------------------------------------------------------------------------
+  async function getOrCreateAiConversation(userId, source = 'web', forceNew = false) {
+    if (!forceNew) {
+      const existingResp = await supabaseRest(
+        'adm',
+        `ai_conversations?user_id=eq.${encodeURIComponent(userId)}&source=eq.${encodeURIComponent(source)}&order=last_message_at.desc&limit=1`
+      );
+      const existing = existingResp.ok ? (await existingResp.json())?.[0] : null;
+      if (existing) return existing;
+    }
+    const createResp = await supabaseRest('adm', 'ai_conversations', {
+      method: 'POST',
+      prefer: 'return=representation',
+      body: [
+        {
+          user_id: userId,
+          title: 'Conversa ADM',
+          source,
+          rolling_summary: '',
+          last_message_at: new Date().toISOString(),
+        },
+      ],
+    });
+    return createResp.ok ? (await createResp.json())?.[0] : null;
+  }
+
+  async function maybeSummarizeConversationBg(conv) {
+    try {
+      if (!conv?.id) return;
+      const msgResp = await supabaseRest(
+        'adm',
+        `ai_messages?conversation_id=eq.${encodeURIComponent(conv.id)}&select=id,role,content,created_at&order=created_at.desc&limit=24`
+      );
+      const recentDesc = msgResp.ok ? await msgResp.json() : [];
+      if (recentDesc.length < 18) return;
+
+      const apiKey = await getSecretValue('openrouter_api_key', process.env.OPENROUTER_API_KEY);
+      if (!apiKey) return;
+      const cfgResp = await supabaseRest('adm', 'settings?id=eq.true&select=openrouter_model');
+      const model = (cfgResp.ok ? (await cfgResp.json())?.[0]?.openrouter_model : null) || 'google/gemini-2.5-flash';
+
+      const olderSlice = recentDesc.slice(12).reverse();
+      const transcript = olderSlice.map((m) => `${m.role === 'user' ? 'Equipe' : 'IA'}: ${m.content}`).join('\n');
+      const sumResp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': 'https://adm.hpacademy.com.br',
+          'X-Title': 'HP Academy ADM',
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.1,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Resuma em no máximo 6 linhas objetivas (em português) os fatos, alunos, valores e decisões já tratados na conversa abaixo, preservando nomes e datas importantes.',
+            },
+            {
+              role: 'user',
+              content: `${conv.rolling_summary ? `Resumo anterior:\n${conv.rolling_summary}\n\n` : ''}Novas mensagens:\n${transcript}`,
+            },
+          ],
+        }),
+      });
+      if (!sumResp.ok) return;
+      const sumJson = await sumResp.json();
+      const newSummary = sumJson?.choices?.[0]?.message?.content?.trim();
+      if (!newSummary) return;
+
+      await supabaseRest('adm', `ai_conversations?id=eq.${encodeURIComponent(conv.id)}`, {
+        method: 'PATCH',
+        body: {
+          rolling_summary: newSummary.slice(0, 1800),
+          summary_upto_message_id: olderSlice[olderSlice.length - 1]?.id || null,
+        },
+      });
+
+      // Expurgo leve de mensagens brutas com mais de 90 dias (mantendo rolling_summary e ai_audit_logs intactos)
+      const cutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+      await supabaseRest('adm', `ai_messages?created_at=lt.${encodeURIComponent(cutoff)}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // background best-effort
+    }
+  }
+
+  if (pathname === '/api/ai/conversation' && req.method === 'GET') {
+    const conv = await getOrCreateAiConversation(user.id, 'web', false);
+    if (!conv) return sendJson(res, 200, { conversationId: null, messages: [] });
+
+    const msgsResp = await supabaseRest(
+      'adm',
+      `ai_messages?conversation_id=eq.${encodeURIComponent(conv.id)}&select=id,role,content,action_card,created_at&order=created_at.asc&limit=40`
+    );
+    const rows = msgsResp.ok ? await msgsResp.json() : [];
+    return sendJson(res, 200, {
+      conversationId: conv.id,
+      messages: rows.map((r) => ({
+        id: r.id,
+        role: r.role,
+        content: r.content,
+        actionCard: r.action_card || null,
+        createdAt: r.created_at,
+      })),
+    });
+  }
+
+  if (pathname === '/api/ai/conversation/new' && req.method === 'POST') {
+    const conv = await getOrCreateAiConversation(user.id, 'web', true);
+    return sendJson(res, 200, { conversationId: conv?.id || null });
+  }
+
   if (pathname === '/api/ai/chat' && req.method === 'POST') {
     const body = await readJsonBody(req);
-    const { message, history, attachmentDataUrl, userName } = body;
+    const { message, history, attachmentDataUrl, userName, conversationId } = body;
+
+    let conv = null;
+    if (conversationId) {
+      const cResp = await supabaseRest(
+        'adm',
+        `ai_conversations?id=eq.${encodeURIComponent(conversationId)}&user_id=eq.${encodeURIComponent(user.id)}&limit=1`
+      );
+      conv = cResp.ok ? (await cResp.json())?.[0] : null;
+    }
+    if (!conv) {
+      conv = await getOrCreateAiConversation(user.id, 'web', false);
+    }
+
+    // Recupera últimas 12 mensagens persistidas do banco (fallback para history do cliente)
+    let persistedHistory = Array.isArray(history) ? history : [];
+    if (conv?.id) {
+      const mResp = await supabaseRest(
+        'adm',
+        `ai_messages?conversation_id=eq.${encodeURIComponent(conv.id)}&select=role,content&order=created_at.desc&limit=12`
+      );
+      if (mResp.ok) {
+        const dbMsgs = await mResp.json();
+        if (dbMsgs.length > 0) {
+          persistedHistory = dbMsgs.reverse();
+        }
+      }
+      await supabaseRest('adm', 'ai_messages', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: [
+          {
+            conversation_id: conv.id,
+            role: 'user',
+            content: message || (attachmentDataUrl ? '[Comprovante anexado]' : ''),
+          },
+        ],
+      });
+    }
 
     const context = await buildDatabaseContextSnapshot();
     const ai = await runOpenRouterAssistant({
       userMessage: message || '',
-      history: Array.isArray(history) ? history : [],
+      history: persistedHistory,
+      rollingSummary: conv?.rolling_summary || '',
       attachmentDataUrl: attachmentDataUrl || null,
       context,
     });
+
+    const formattedActionCard = ai.action_card
+      ? { ...ai.action_card, status: 'pending' }
+      : null;
+
+    if (conv?.id) {
+      await supabaseRest('adm', 'ai_messages', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: [
+          {
+            conversation_id: conv.id,
+            role: 'assistant',
+            content: ai.reply || 'Pronto!',
+            action_card: formattedActionCard,
+          },
+        ],
+      });
+      await supabaseRest('adm', `ai_conversations?id=eq.${encodeURIComponent(conv.id)}`, {
+        method: 'PATCH',
+        body: { last_message_at: new Date().toISOString() },
+      });
+      // Sumarização e expurgo em background sem travar resposta
+      maybeSummarizeConversationBg(conv);
+    }
 
     // Execução direta segura (apenas registros leves permitidos)
     if (ai.direct_action?.type === 'mark_handout' && ai.direct_action.payload?.student_id) {
@@ -703,10 +915,9 @@ async function handleApi(req, res, pathname) {
     }
 
     return sendJson(res, 200, {
+      conversationId: conv?.id || null,
       reply: ai.reply,
-      actionCard: ai.action_card
-        ? { ...ai.action_card, status: 'pending' }
-        : null,
+      actionCard: formattedActionCard,
       didMutate: Boolean(ai.direct_action),
     });
   }
@@ -1033,6 +1244,83 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true, sentCount, errors });
   }
 
+  // ---------------------------------------------------------------------------
+  // Calendário: Aviso de Aula Cancelada aos Alunos/Responsáveis (WhatsApp)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/calendar/notify-cancellation' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const { message, recipients } = body;
+    if (!message || !Array.isArray(recipients) || recipients.length === 0) {
+      return sendJson(res, 400, { error: 'Mensagem e ao menos um destinatário são obrigatórios.' });
+    }
+
+    const instanceName = await resolveClientWhatsAppInstance();
+    if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY || !instanceName) {
+      return sendJson(res, 503, { error: 'Evolution API ou instância WhatsApp não configurada.' });
+    }
+
+    let sentCount = 0;
+    const errors = [];
+    for (const r of recipients) {
+      const cleanPhone = normalizeBrPhone(r.phone);
+      if (cleanPhone.length < 12) {
+        errors.push(`${r.studentName || 'Aluno'}: sem WhatsApp cadastrado`);
+        continue;
+      }
+      const personalized = String(message)
+        .replace(/\{\{aluno\}\}/gi, r.studentName || '')
+        .replace(/\{\{responsavel\}\}/gi, r.guardianName || r.studentName || '');
+
+      const evoResp = await fetch(
+        `${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`,
+        {
+          method: 'POST',
+          headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ number: cleanPhone, text: personalized }),
+        }
+      );
+      if (evoResp.ok) {
+        sentCount += 1;
+      } else {
+        errors.push(`${r.studentName || cleanPhone}: falha no envio`);
+      }
+    }
+
+    return sendJson(res, 200, { ok: true, sentCount, errors });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Calendário: Enviar Grade de Horários no WhatsApp (aluno ou número livre)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/calendar/send-schedule-whatsapp' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const { phone, message } = body;
+    const cleanPhone = normalizeBrPhone(phone);
+    if (cleanPhone.length < 12 || !message) {
+      return sendJson(res, 400, { error: 'Informe um número de WhatsApp válido com DDD e o texto da grade.' });
+    }
+
+    const instanceName = await resolveClientWhatsAppInstance();
+    if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY || !instanceName) {
+      return sendJson(res, 503, { error: 'Evolution API ou instância WhatsApp não configurada.' });
+    }
+
+    const evoResp = await fetch(
+      `${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`,
+      {
+        method: 'POST',
+        headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ number: cleanPhone, text: String(message) }),
+      }
+    );
+    if (!evoResp.ok) {
+      const detail = await evoResp.text();
+      return sendJson(res, 502, { error: `Falha ao enviar grade via WhatsApp: ${detail}` });
+    }
+
+    return sendJson(res, 200, { ok: true });
+  }
+
   if (pathname === '/api/settings/secrets' && req.method === 'GET') {
     const status = await getSecretsStatus();
     return sendJson(res, 200, status);
@@ -1045,6 +1333,9 @@ async function handleApi(req, res, pathname) {
     }
     if (typeof body.asaas_api_key === 'string' && body.asaas_api_key.trim()) {
       await upsertSecret('asaas_api_key', body.asaas_api_key.trim(), user.id);
+    }
+    if (typeof body.pagbank_token === 'string' && body.pagbank_token.trim()) {
+      await upsertSecret('pagbank_token', body.pagbank_token.trim(), user.id);
     }
     const status = await getSecretsStatus();
     return sendJson(res, 200, { ok: true, ...status });
@@ -1138,6 +1429,196 @@ async function handleApi(req, res, pathname) {
     }
 
     return sendJson(res, 200, { ok: true });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Gateway Multi-Provedor (Asaas ou PagBank — Link de Pagamento Caixa HP)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/gateway/charge' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const { studentId, installmentId, amount, dueDate, description, overrideGateway } = body;
+
+    const cfgResp = await supabaseRest(
+      'adm',
+      'settings?id=eq.true&select=payment_gateway_default,asaas_environment,pagbank_environment'
+    );
+    const cfg = cfgResp.ok ? (await cfgResp.json())?.[0] : null;
+    const provider = overrideGateway || cfg?.payment_gateway_default || 'asaas';
+
+    const stuResp = await supabaseRest(
+      'adm',
+      `students?id=eq.${encodeURIComponent(studentId)}&select=*`
+    );
+    const student = stuResp.ok ? (await stuResp.json())?.[0] : null;
+    if (!student) {
+      return sendJson(res, 404, { error: 'Aluno não encontrado.' });
+    }
+
+    const numericAmount = Number(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      return sendJson(res, 400, { error: 'Valor inválido para cobrança.' });
+    }
+
+    // --- ADAPTER PAGBANK (Checkout / Link de Pagamento) ---
+    if (provider === 'pagbank') {
+      const pagbankToken = await getSecretValue('pagbank_token', process.env.PAGBANK_TOKEN);
+      if (!pagbankToken) {
+        return sendJson(res, 503, {
+          error:
+            'Token do PagBank não configurado. Cadastre o token em Configurações > Gateways de Pagamento ou altere o gateway padrão para Asaas.',
+        });
+      }
+      const pbEnv = cfg?.pagbank_environment || 'sandbox';
+      const pbBase =
+        pbEnv === 'production' ? 'https://api.pagseguro.com' : 'https://sandbox.api.pagseguro.com';
+
+      const referenceId = installmentId || `HP-${student.registration_number}-${Date.now()}`;
+      const amountCents = Math.round(numericAmount * 100);
+      const cleanCpf = (student.guardian_cpf || '').replace(/\D/g, '');
+      const cleanPhone = (student.guardian_whatsapp || student.whatsapp || '').replace(/\D/g, '').replace(/^55/, '');
+
+      const checkoutPayload = {
+        reference_id: referenceId,
+        customer_modifiable: true,
+        customer: {
+          name: student.guardian_name || student.full_name,
+          email: student.guardian_email || undefined,
+          tax_id: cleanCpf.length === 11 || cleanCpf.length === 14 ? cleanCpf : undefined,
+          phone:
+            cleanPhone.length >= 10
+              ? { country: '+55', area: cleanPhone.slice(0, 2), number: cleanPhone.slice(2) }
+              : undefined,
+        },
+        items: [
+          {
+            reference_id: referenceId,
+            name: (description || 'Mensalidade HP Academy — SSA').slice(0, 64),
+            quantity: 1,
+            unit_amount: amountCents,
+          },
+        ],
+        payment_methods: [{ type: 'PIX' }, { type: 'BOLETO' }, { type: 'CREDIT_CARD' }],
+        notification_urls: ['https://adm.hpacademy.com.br/api/webhooks/pagbank'],
+      };
+
+      const pbResp = await fetch(`${pbBase}/checkouts`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${pagbankToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(checkoutPayload),
+      });
+      const pbData = await pbResp.json().catch(() => ({}));
+      if (!pbResp.ok || !pbData?.id) {
+        return sendJson(res, 502, {
+          error:
+            pbData?.error_messages?.[0]?.description ||
+            pbData?.message ||
+            'Erro ao gerar Link de Pagamento no PagBank.',
+        });
+      }
+
+      const payLinkObj = Array.isArray(pbData.links)
+        ? pbData.links.find((l) => l.rel === 'PAY')
+        : null;
+      const paymentUrl = payLinkObj?.href || null;
+
+      if (installmentId) {
+        await supabaseRest('adm', `installments?id=eq.${encodeURIComponent(installmentId)}`, {
+          method: 'PATCH',
+          body: {
+            gateway_provider: 'pagbank',
+            gateway_payment_id: pbData.id,
+            gateway_invoice_url: paymentUrl,
+          },
+        });
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        provider: 'pagbank',
+        paymentId: pbData.id,
+        invoiceUrl: paymentUrl,
+      });
+    }
+
+    // --- ADAPTER ASAAS (Link de Pagamento Unificado) ---
+    const asaasKey = await getSecretValue('asaas_api_key', process.env.ASAAS_API_KEY);
+    if (!asaasKey) {
+      return sendJson(res, 503, {
+        error:
+          'Chave API do Asaas não configurada. Adicione a chave em Configurações > Gateways de Pagamento.',
+      });
+    }
+
+    const asaasEnv = cfg?.asaas_environment || 'sandbox';
+    const asaasBase =
+      asaasEnv === 'production' ? 'https://api.asaas.com/v3' : 'https://sandbox.asaas.com/api/v3';
+
+    let customerId = student.asaas_customer_id;
+    if (!customerId) {
+      const custResp = await fetch(`${asaasBase}/customers`, {
+        method: 'POST',
+        headers: { access_token: asaasKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: student.guardian_name || student.full_name,
+          cpfCnpj: (student.guardian_cpf || '').replace(/\D/g, '') || undefined,
+          email: student.guardian_email || undefined,
+          mobilePhone: (student.guardian_whatsapp || student.whatsapp || '').replace(/^55/, ''),
+        }),
+      });
+      const custData = await custResp.json();
+      if (!custResp.ok || !custData?.id) {
+        return sendJson(res, 502, {
+          error: custData?.errors?.[0]?.description || 'Erro ao cadastrar cliente no Asaas.',
+        });
+      }
+      customerId = custData.id;
+      await supabaseRest('adm', `students?id=eq.${encodeURIComponent(studentId)}`, {
+        method: 'PATCH',
+        body: { asaas_customer_id: customerId },
+      });
+    }
+
+    const payResp = await fetch(`${asaasBase}/payments`, {
+      method: 'POST',
+      headers: { access_token: asaasKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customer: customerId,
+        billingType: 'UNDEFINED', // Cliente escolhe PIX, Boleto ou Cartão no link do Asaas
+        value: numericAmount,
+        dueDate: dueDate || new Date().toISOString().slice(0, 10),
+        description: description || 'Mensalidade HP Academy — SSA',
+      }),
+    });
+    const payData = await payResp.json();
+    if (!payResp.ok || !payData?.id) {
+      return sendJson(res, 502, {
+        error: payData?.errors?.[0]?.description || 'Erro ao gerar link de cobrança no Asaas.',
+      });
+    }
+
+    const invoiceUrl = payData.invoiceUrl || payData.bankSlipUrl || null;
+    if (installmentId) {
+      await supabaseRest('adm', `installments?id=eq.${encodeURIComponent(installmentId)}`, {
+        method: 'PATCH',
+        body: {
+          asaas_payment_id: payData.id,
+          asaas_invoice_url: invoiceUrl,
+          gateway_provider: 'asaas',
+          gateway_payment_id: payData.id,
+          gateway_invoice_url: invoiceUrl,
+        },
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      provider: 'asaas',
+      paymentId: payData.id,
+      invoiceUrl,
+    });
   }
 
   if (pathname === '/api/asaas/charge' && req.method === 'POST') {

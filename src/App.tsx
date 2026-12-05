@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Menu } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginScreen } from './components/LoginScreen';
@@ -10,6 +10,7 @@ import {
   type ChatMessage,
 } from './components/ConversationalHome';
 import { SlideDrawer } from './components/SlideDrawer';
+import { UnsavedChangesModal } from './components/UnsavedChangesModal';
 import { ProfileView } from './components/ProfileView';
 import { SettingsView } from './components/SettingsView';
 import { TeachersView } from './components/TeachersView';
@@ -21,30 +22,36 @@ import { AttendanceView } from './components/AttendanceView';
 import { DashboardView } from './components/DashboardView';
 import { PublicReservationPage } from './components/PublicReservationPage';
 
+export interface AttendancePrefill {
+  classId: string;
+  sessionDate: string;
+  mode: 'past' | 'upcoming';
+}
+
 const DRAWER_META: Record<
   Exclude<DrawerSection, null>,
   { title: string; subtitle: string; expanded?: boolean }
 > = {
   students: {
     title: 'Cadastro de Alunos & Matrículas',
-    subtitle: 'Matrículas híbridas (ENEM, SSA, Particular) e acompanhamento financeiro',
+    subtitle: 'Matrículas por curso, aulas particulares e acompanhamento financeiro',
   },
   teachers: {
     title: 'Cadastro de Professores',
-    subtitle: 'Dados bancários, chave Pix (fonte única) e aluguel mensal',
+    subtitle: 'Dados bancários, chave Pix (fonte única), contrato PDF e aluguel mensal',
   },
   courses: {
-    title: 'Cursos, Matérias e Turmas',
-    subtitle: 'Modalidades ENEM, SSA 1/2/3 e Particular com horários',
+    title: 'Matérias e Turmas',
+    subtitle: 'Disciplinas, cursos ativos, professores vinculados e horários fixos',
   },
   calendar: {
     title: 'Calendário de Aulas',
-    subtitle: 'Grade semanal e mensal (Seg–Dom) · turmas travadas e aulas particulares',
+    subtitle: 'Timeline semanal e mensal · filtros por curso/evento, modal do dia e PDF',
     expanded: true,
   },
   attendance: {
     title: 'Ata de Aula',
-    subtitle: 'Impressão A4 em 1 página e lançamento de presenças (apenas alunos ativos)',
+    subtitle: 'Impressão A4, lançamento de presenças e histórico com impressão em lote',
   },
   dashboard: {
     title: 'Dashboard Financeiro',
@@ -53,11 +60,11 @@ const DRAWER_META: Record<
   },
   billing: {
     title: 'Central de Cobrança',
-    subtitle: 'Asaas (SSA) e Pix BR Code com QR Code (ENEM / Particular)',
+    subtitle: 'Cobrança progressiva por aluno (SSA Caixa HP, ENEM e Aulas Particulares)',
   },
   settings: {
     title: 'Configurações',
-    subtitle: 'Integrações OpenRouter, Evolution API, Asaas e Regras de Combos',
+    subtitle: 'Cursos dinâmicos, combos, gateways (Asaas/PagBank), OpenRouter, WhatsApp e equipe',
   },
   profile: {
     title: 'Perfil do Usuário',
@@ -70,10 +77,112 @@ function AdmWorkspace() {
   const [activeSection, setActiveSection] = useState<DrawerSection>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [conversationKey, setConversationKey] = useState(0);
   const [chatBusy, setChatBusy] = useState(false);
   const [dashRefreshKey, setDashRefreshKey] = useState(0);
   const [billingStudentId, setBillingStudentId] = useState<string | null>(null);
+  const [attendancePrefill, setAttendancePrefill] = useState<AttendancePrefill | null>(null);
+
+  // Proteção global contra perda de dados (Dirty State)
+  const [isDrawerDirty, setIsDrawerDirty] = useState(false);
+  const saveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
+  const [pendingNav, setPendingNav] = useState<(() => void) | null>(null);
+  const [savingBeforeLeave, setSavingBeforeLeave] = useState(false);
+
+  const registerSaveHandler = useCallback((fn: (() => Promise<boolean>) | null) => {
+    saveHandlerRef.current = fn;
+  }, []);
+
+  // Aviso nativo do navegador ao tentar fechar/atualizar aba com alterações pendentes
+  useEffect(() => {
+    if (!isDrawerDirty) return;
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDrawerDirty]);
+
+  // Carrega memória persistida da conversa ativa do usuário ao iniciar sessão
+  useEffect(() => {
+    if (!session?.access_token) return;
+    let active = true;
+    async function loadConversation() {
+      try {
+        const resp = await fetch('/api/ai/conversation', {
+          headers: { Authorization: `Bearer ${session?.access_token || ''}` },
+        });
+        if (!resp.ok || !active) return;
+        const data = await resp.json();
+        if (!active) return;
+        if (data.conversationId) setConversationId(data.conversationId);
+        if (Array.isArray(data.messages) && data.messages.length > 0) {
+          setMessages(data.messages as ChatMessage[]);
+        }
+      } catch {
+        // ok em modo vite-only
+      }
+    }
+    loadConversation();
+    return () => {
+      active = false;
+    };
+  }, [session?.access_token]);
+
+  function guardNavigation(action: () => void) {
+    if (isDrawerDirty && activeSection) {
+      setPendingNav(() => action);
+    } else {
+      action();
+    }
+  }
+
+  function handleSelectSection(next: DrawerSection) {
+    if (next === activeSection) return;
+    guardNavigation(() => {
+      setIsDrawerDirty(false);
+      saveHandlerRef.current = null;
+      if (next !== 'attendance') setAttendancePrefill(null);
+      setActiveSection(next);
+    });
+  }
+
+  function handleCloseDrawer() {
+    guardNavigation(() => {
+      setIsDrawerDirty(false);
+      saveHandlerRef.current = null;
+      setActiveSection(null);
+    });
+  }
+
+  async function handleModalSaveAndLeave() {
+    if (!saveHandlerRef.current) {
+      handleModalDiscard();
+      return;
+    }
+    setSavingBeforeLeave(true);
+    try {
+      const ok = await saveHandlerRef.current();
+      if (ok) {
+        setIsDrawerDirty(false);
+        const nav = pendingNav;
+        setPendingNav(null);
+        nav?.();
+      }
+    } finally {
+      setSavingBeforeLeave(false);
+    }
+  }
+
+  function handleModalDiscard() {
+    setIsDrawerDirty(false);
+    saveHandlerRef.current = null;
+    const nav = pendingNav;
+    setPendingNav(null);
+    nav?.();
+  }
 
   if (loading) {
     return (
@@ -111,6 +220,7 @@ function AdmWorkspace() {
           Authorization: `Bearer ${session?.access_token || ''}`,
         },
         body: JSON.stringify({
+          conversationId,
           message: text,
           history: messages.map((m) => ({ role: m.role, content: m.content })),
           attachmentDataUrl: attachment?.dataUrl || null,
@@ -121,6 +231,10 @@ function AdmWorkspace() {
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         throw new Error(data.error || 'Não foi possível consultar o Assistente IA.');
+      }
+
+      if (data.conversationId) {
+        setConversationId(data.conversationId);
       }
 
       if (data.didMutate) {
@@ -160,13 +274,12 @@ function AdmWorkspace() {
     card: AiActionCard,
     approved: boolean
   ) {
-    // Ações de navegação assistida
     if (approved && card.type === 'open_billing') {
       const sid = typeof card.payload?.student_id === 'string' ? card.payload.student_id : null;
       if (sid) setBillingStudentId(sid);
-      setActiveSection('billing');
+      handleSelectSection('billing');
     } else if (approved && card.type === 'prefill_student') {
-      setActiveSection('students');
+      handleSelectSection('students');
     }
 
     const resp = await fetch('/api/ai/confirm', {
@@ -209,10 +322,26 @@ function AdmWorkspace() {
     }
   }
 
-  function handleNewConversation() {
-    setMessages([]);
-    setActiveSection(null);
-    setConversationKey((k) => k + 1);
+  async function handleNewConversation() {
+    guardNavigation(async () => {
+      setIsDrawerDirty(false);
+      saveHandlerRef.current = null;
+      setMessages([]);
+      setActiveSection(null);
+      setConversationKey((k) => k + 1);
+      try {
+        const resp = await fetch('/api/ai/conversation/new', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${session?.access_token || ''}` },
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          setConversationId(data.conversationId || null);
+        }
+      } catch {
+        setConversationId(null);
+      }
+    });
   }
 
   const drawerInfo = activeSection ? DRAWER_META[activeSection] : null;
@@ -221,14 +350,14 @@ function AdmWorkspace() {
     <div className="flex h-dvh w-full overflow-hidden bg-[#f6f7f9]">
       <Sidebar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={handleSelectSection}
         onNewConversation={handleNewConversation}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
       <main className="flex-1 flex flex-col min-w-0 h-dvh relative">
-        <header className="md:hidden shrink-0 z-30 flex items-center justify-between px-4 py-3 bg-white border-b border-[#e5e9f0]">
+        <header className="md:hidden shrink-0 z-30 flex items-center justify-between px-4 py-3 bg-white border-b border-[#d8e0ec]">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
@@ -239,7 +368,7 @@ function AdmWorkspace() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveSection(null)}
+            onClick={handleCloseDrawer}
             className="flex items-center gap-1.5 cursor-pointer"
           >
             <img src="/assets/HPAcademy_horizontal.svg" alt="HP Academy" className="h-6 w-auto" />
@@ -266,26 +395,57 @@ function AdmWorkspace() {
         title={drawerInfo?.title ?? ''}
         subtitle={drawerInfo?.subtitle}
         expanded={Boolean(drawerInfo?.expanded)}
-        onClose={() => setActiveSection(null)}
+        onClose={handleCloseDrawer}
       >
         {activeSection === 'profile' && <ProfileView />}
-        {activeSection === 'settings' && <SettingsView />}
+        {activeSection === 'settings' && (
+          <SettingsView
+            onDirtyChange={setIsDrawerDirty}
+            registerSaveHandler={registerSaveHandler}
+          />
+        )}
         {activeSection === 'teachers' && <TeachersView />}
-        {activeSection === 'courses' && <CoursesView />}
+        {activeSection === 'courses' && (
+          <CoursesView
+            onDirtyChange={setIsDrawerDirty}
+            registerSaveHandler={registerSaveHandler}
+          />
+        )}
         {activeSection === 'students' && (
           <StudentsView
             onDataChanged={() => setDashRefreshKey((k) => k + 1)}
+            onDirtyChange={setIsDrawerDirty}
+            registerSaveHandler={registerSaveHandler}
             onEmitBilling={(studentId) => {
               setBillingStudentId(studentId);
-              setActiveSection('billing');
+              handleSelectSection('billing');
             }}
           />
         )}
         {activeSection === 'billing' && <BillingView initialStudentId={billingStudentId} />}
-        {activeSection === 'calendar' && <CalendarView />}
-        {activeSection === 'attendance' && <AttendanceView />}
+        {activeSection === 'calendar' && (
+          <CalendarView
+            onOpenAttendance={(prefill) => {
+              setAttendancePrefill(prefill);
+              setActiveSection('attendance');
+            }}
+          />
+        )}
+        {activeSection === 'attendance' && (
+          <AttendanceView initialPrefill={attendancePrefill} />
+        )}
         {activeSection === 'dashboard' && <DashboardView />}
       </SlideDrawer>
+
+      <UnsavedChangesModal
+        open={Boolean(pendingNav)}
+        screenLabel={drawerInfo?.title || 'esta tela'}
+        saving={savingBeforeLeave}
+        canSave={Boolean(saveHandlerRef.current)}
+        onSaveAndLeave={handleModalSaveAndLeave}
+        onDiscard={handleModalDiscard}
+        onContinueEditing={() => setPendingNav(null)}
+      />
     </div>
   );
 }

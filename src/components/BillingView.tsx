@@ -3,31 +3,30 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Download,
   ExternalLink,
   Loader2,
   QrCode,
   Receipt,
   Search,
   Send,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { admDb } from '../services/supabaseClient';
 import type {
+  ClassItem,
   Course,
   Enrollment,
   Installment,
+  PaymentGatewayProvider,
+  PrivateLessonCharge,
   Student,
   Subject,
   Teacher,
 } from '../types/database.types';
-import { formatCurrencyBr, formatPhoneMask, MONTHS_SHORT } from '../utils/format';
-import {
-  applyChargeTemplate,
-  generatePixBrCode,
-  generatePixQrDataUrl,
-} from '../utils/pixBrCode';
+import { formatCurrencyBr, formatPhoneMask, MODALITY_LABELS, MONTHS_SHORT } from '../utils/format';
+import { generatePixBrCode, generatePixQrDataUrl } from '../utils/pixBrCode';
 
 interface BillingViewProps {
   initialStudentId?: string | null;
@@ -37,6 +36,28 @@ const MONTH_OPTIONS = [
   { value: 0, label: 'MAT (Taxa de Matrícula)' },
   ...MONTHS_SHORT.map((m, i) => ({ value: i + 1, label: m })),
 ];
+
+function buildImprovedEnemMessage(params: {
+  guardianName: string;
+  studentName: string;
+  subjectLabel: string;
+  monthLabel: string;
+  amount: number;
+  teacherName: string;
+}): string {
+  return [
+    `Olá *${params.guardianName}*! Tudo bem?`,
+    '',
+    `Segue a cobrança referente à mensalidade de *${params.subjectLabel}* (${params.monthLabel}) do(a) aluno(a) *${params.studentName}*:`,
+    '',
+    `• *Valor:* ${formatCurrencyBr(params.amount)}`,
+    `• *Professor(a):* ${params.teacherName}`,
+    '',
+    'Você pode efetuar o pagamento escaneando o QR Code acima ou copiando o código *Pix Copia e Cola* que enviaremos logo abaixo.',
+    '',
+    'Qualquer dúvida, estamos à disposição! — *Equipe HP Academy*',
+  ].join('\n');
+}
 
 export function BillingView({ initialStudentId }: BillingViewProps) {
   const { user, session } = useAuth();
@@ -48,36 +69,38 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
-  const [defaultTemplate, setDefaultTemplate] = useState(
-    'Olá {{nome_resp_financeiro}}! Segue o Pix da mensalidade referente a {{referencia}} no valor de {{valor}}. Você pode escanear o QR Code ou usar o código Pix Copia e Cola abaixo.'
-  );
+  const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [activeGateway, setActiveGateway] = useState<PaymentGatewayProvider>('asaas');
 
-  // Seletor único de aluno no topo
+  // Seletor único de aluno no topo (exibição progressiva)
   const [studentSearch, setStudentSearch] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(initialStudentId || '');
   const [academicYear, setAcademicYear] = useState<number>(currentYear);
 
   // Dados financeiros do aluno selecionado
+  const [loadingStudent, setLoadingStudent] = useState(false);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [installments, setInstallments] = useState<Installment[]>([]);
+  const [privateCharges, setPrivateCharges] = useState<PrivateLessonCharge[]>([]);
 
-  // Bloco SSA (Asaas)
+  // Bloco Cobrança SSA (Caixa HP — apenas Link de Pagamento)
   const [ssaMonth, setSsaMonth] = useState<number>(currentMonth);
-  const [ssaMethod, setSsaMethod] = useState<'PIX' | 'BOLETO'>('PIX');
   const [ssaAmount, setSsaAmount] = useState<string>('');
   const [ssaBusy, setSsaBusy] = useState(false);
-  const [ssaResult, setSsaResult] = useState<{
-    invoiceUrl: string | null;
-    pixPayload: string | null;
-    qrDataUrl: string | null;
+  const [ssaLinkResult, setSsaLinkResult] = useState<{
+    provider: PaymentGatewayProvider;
+    invoiceUrl: string;
   } | null>(null);
+  const [copiedSsaLink, setCopiedSsaLink] = useState(false);
 
-  // Bloco ENEM / Particular (Pix BR Code)
+  // Bloco Cobrança ENEM (e demais cursos com Pix do Professor)
   const [partnerEnrollmentId, setPartnerEnrollmentId] = useState<string>('');
-  const [partnerTeacherId, setPartnerTeacherId] = useState<string>('');
   const [partnerMonth, setPartnerMonth] = useState<number>(currentMonth);
   const [partnerAmount, setPartnerAmount] = useState<string>('');
   const [partnerMessage, setPartnerMessage] = useState<string>('');
+
+  // Bloco Cobrança Aulas Particulares (pacotes do Calendário)
+  const [selectedPrivateIds, setSelectedPrivateIds] = useState<string[]>([]);
 
   // Modal de Confirmação Pix (obrigatório antes de disparar no WhatsApp)
   const [confirmModal, setConfirmModal] = useState<{
@@ -89,6 +112,7 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     recipientName: string;
     recipientPhone: string;
     teacherName: string;
+    billingScope: string;
     installmentId: string | null;
   } | null>(null);
   const [sendingPix, setSendingPix] = useState(false);
@@ -101,23 +125,26 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     let active = true;
     async function loadBase() {
       setLoading(true);
-      const [stuRes, teaRes, subRes, crsRes, cfgRes] = await Promise.all([
+      const [stuRes, teaRes, subRes, crsRes, clsRes, cfgRes] = await Promise.all([
         admDb().from('students').select('*').eq('active', true).order('full_name'),
         admDb().from('teachers').select('*').eq('active', true).order('full_name'),
         admDb().from('subjects').select('*').eq('active', true),
         admDb().from('courses').select('*'),
-        admDb().from('settings').select('pix_charge_template').eq('id', true).maybeSingle(),
+        admDb().from('classes').select('*'),
+        admDb()
+          .from('settings')
+          .select('payment_gateway_default')
+          .eq('id', true)
+          .maybeSingle(),
       ]);
       if (!active) return;
       setStudents((stuRes.data ?? []) as Student[]);
       setTeachers((teaRes.data ?? []) as Teacher[]);
       setSubjects((subRes.data ?? []) as Subject[]);
       setCourses((crsRes.data ?? []) as Course[]);
-      if (cfgRes.data?.pix_charge_template) {
-        setDefaultTemplate(cfgRes.data.pix_charge_template);
-        setPartnerMessage(cfgRes.data.pix_charge_template);
-      } else {
-        setPartnerMessage(defaultTemplate);
+      setClasses((clsRes.data ?? []) as ClassItem[]);
+      if (cfgRes.data?.payment_gateway_default) {
+        setActiveGateway(cfgRes.data.payment_gateway_default as PaymentGatewayProvider);
       }
       setLoading(false);
     }
@@ -133,18 +160,26 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     }
   }, [initialStudentId]);
 
-  // Carrega matrículas e parcelas do aluno escolhido
+  const courseMap = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
+  const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+  const teacherMap = useMemo(() => new Map(teachers.map((t) => [t.id, t])), [teachers]);
+  const classMap = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
+
+  // Carrega matrículas, parcelas e aulas particulares pendentes do aluno escolhido
   useEffect(() => {
     if (!selectedStudentId) {
       setEnrollments([]);
       setInstallments([]);
+      setPrivateCharges([]);
+      setSelectedPrivateIds([]);
       return;
     }
     let active = true;
     async function loadStudentBilling() {
+      setLoadingStudent(true);
       setFeedback(null);
-      setSsaResult(null);
-      const [enrRes, instRes] = await Promise.all([
+      setSsaLinkResult(null);
+      const [enrRes, instRes, privRes] = await Promise.all([
         admDb()
           .from('enrollments')
           .select('*')
@@ -157,43 +192,63 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
           .eq('student_id', selectedStudentId)
           .eq('academic_year', academicYear)
           .neq('status', 'cancelled'),
+        admDb()
+          .from('private_lesson_charges')
+          .select('*')
+          .eq('student_id', selectedStudentId)
+          .eq('status', 'pending')
+          .order('lesson_date', { ascending: true }),
       ]);
       if (!active) return;
       const enrList = (enrRes.data ?? []) as Enrollment[];
+      const privList = (privRes.data ?? []) as PrivateLessonCharge[];
       setEnrollments(enrList);
       setInstallments((instRes.data ?? []) as Installment[]);
+      setPrivateCharges(privList);
+      setSelectedPrivateIds(privList.length > 0 ? [privList[0].id] : []);
 
-      // Pré-seleciona primeira matrícula ENEM/Particular se houver
-      const firstPartner = enrList.find(
-        (e) => e.modality === 'ENEM' || e.modality === 'PARTICULAR'
-      );
-      if (firstPartner) {
-        setPartnerEnrollmentId(firstPartner.id);
-        if (firstPartner.teacher_id) setPartnerTeacherId(firstPartner.teacher_id);
-      } else {
-        setPartnerEnrollmentId('');
-      }
+      // Pré-seleciona primeira matrícula com recebimento via professor (ENEM / outros)
+      const firstPartner = enrList.find((e) => {
+        const crs = courseMap.get(e.course_id);
+        return crs ? crs.receiver_type === 'teacher' : !e.modality.startsWith('SSA');
+      });
+      setPartnerEnrollmentId(firstPartner?.id || '');
+      setLoadingStudent(false);
     }
     loadStudentBilling();
     return () => {
       active = false;
     };
-  }, [selectedStudentId, academicYear]);
+  }, [selectedStudentId, academicYear, courseMap]);
 
   const selectedStudent = useMemo(
     () => students.find((s) => s.id === selectedStudentId) ?? null,
     [students, selectedStudentId]
   );
 
-  const courseMap = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
-  const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+  // Separação progressiva: o aluno tem SSA (Caixa HP)? Tem ENEM/Professor? Tem Particular?
+  const hasSsaBlock = useMemo(() => {
+    const hasSsaEnrollment = enrollments.some((e) => {
+      const crs = courseMap.get(e.course_id);
+      return crs ? crs.receiver_type === 'hp' : e.modality.startsWith('SSA');
+    });
+    const hasSsaInstallment = installments.some((i) => i.billing_scope === 'SSA');
+    return hasSsaEnrollment || hasSsaInstallment;
+  }, [enrollments, installments, courseMap]);
+
+  const partnerEnrollments = useMemo(
+    () =>
+      enrollments.filter((e) => {
+        const crs = courseMap.get(e.course_id);
+        return crs ? crs.receiver_type === 'teacher' : !e.modality.startsWith('SSA');
+      }),
+    [enrollments, courseMap]
+  );
 
   // Auto-preenche valor do SSA quando muda mês ou parcelas
   const ssaInstallment = useMemo(
     () =>
-      installments.find(
-        (i) => i.billing_scope === 'SSA' && i.reference_month === ssaMonth
-      ) ?? null,
+      installments.find((i) => i.billing_scope === 'SSA' && i.reference_month === ssaMonth) ?? null,
     [installments, ssaMonth]
   );
 
@@ -205,11 +260,25 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     }
   }, [ssaInstallment]);
 
-  // Matrículas ENEM / Particular do aluno
-  const partnerEnrollments = useMemo(
-    () => enrollments.filter((e) => e.modality === 'ENEM' || e.modality === 'PARTICULAR'),
-    [enrollments]
+  // Matrícula ENEM selecionada + Professor auto-carregado (sem seletor manual!)
+  const selectedPartnerEnrollment = useMemo(
+    () => partnerEnrollments.find((e) => e.id === partnerEnrollmentId) ?? null,
+    [partnerEnrollments, partnerEnrollmentId]
   );
+
+  const autoPartnerTeacher = useMemo(() => {
+    if (!selectedPartnerEnrollment) return null;
+    const cls = selectedPartnerEnrollment.class_id
+      ? classMap.get(selectedPartnerEnrollment.class_id)
+      : null;
+    const crs = courseMap.get(selectedPartnerEnrollment.course_id);
+    const tid =
+      selectedPartnerEnrollment.teacher_id ||
+      cls?.teacher_id ||
+      crs?.payout_recipient_teacher_id ||
+      null;
+    return tid ? teacherMap.get(tid) ?? null : null;
+  }, [selectedPartnerEnrollment, classMap, courseMap, teacherMap]);
 
   const partnerInstallment = useMemo(
     () =>
@@ -219,11 +288,50 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     [installments, partnerEnrollmentId, partnerMonth]
   );
 
+  // Auto-preenche valor líquido (já com desconto aplicado!) e mensagem formatada ENEM
   useEffect(() => {
-    if (partnerInstallment) {
-      setPartnerAmount(Number(partnerInstallment.net_amount).toFixed(2));
+    if (!selectedStudent || !selectedPartnerEnrollment) return;
+
+    const amountNum = partnerInstallment
+      ? Number(partnerInstallment.net_amount)
+      : partnerMonth === 0
+        ? Number(selectedPartnerEnrollment.enrollment_fee)
+        : Number(selectedPartnerEnrollment.net_monthly_fee);
+
+    if (Number.isFinite(amountNum) && amountNum > 0) {
+      setPartnerAmount(amountNum.toFixed(2));
+    } else {
+      setPartnerAmount('');
     }
-  }, [partnerInstallment]);
+
+    const crs = courseMap.get(selectedPartnerEnrollment.course_id);
+    const sub = crs ? subjectMap.get(crs.subject_id) : null;
+    const modLabel = MODALITY_LABELS[selectedPartnerEnrollment.modality] || selectedPartnerEnrollment.modality;
+    const monthLabel =
+      partnerMonth === 0
+        ? `Taxa de Matrícula ${academicYear}`
+        : `${MONTHS_SHORT[partnerMonth - 1]}/${academicYear}`;
+
+    setPartnerMessage(
+      buildImprovedEnemMessage({
+        guardianName: selectedStudent.guardian_name || selectedStudent.full_name,
+        studentName: selectedStudent.full_name,
+        subjectLabel: `${modLabel} — ${sub?.name || 'Matéria'}`,
+        monthLabel,
+        amount: amountNum || 0,
+        teacherName: autoPartnerTeacher?.full_name || 'Professor(a)',
+      })
+    );
+  }, [
+    selectedStudent,
+    selectedPartnerEnrollment,
+    partnerInstallment,
+    partnerMonth,
+    academicYear,
+    courseMap,
+    subjectMap,
+    autoPartnerTeacher,
+  ]);
 
   const filteredStudents = useMemo(() => {
     const q = studentSearch.toLowerCase().trim();
@@ -235,8 +343,8 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     );
   }, [students, studentSearch]);
 
-  // Emissão SSA via Asaas
-  async function handleEmitSsa(sendWhatsApp: boolean) {
+  // Emissão Cobrança SSA (Caixa HP) — somente Link de Pagamento via Gateway Padrão + WhatsApp
+  async function handleEmitSsaLink() {
     if (!selectedStudent) return;
     const numericVal = Number.parseFloat(ssaAmount.replace(',', '.'));
     if (!Number.isFinite(numericVal) || numericVal <= 0) {
@@ -244,13 +352,31 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
       return;
     }
 
+    const recipientPhone = selectedStudent.guardian_whatsapp || selectedStudent.whatsapp || '';
+    if (!recipientPhone) {
+      setFeedback({
+        type: 'err',
+        text: 'Aluno sem WhatsApp do responsável financeiro cadastrado.',
+      });
+      return;
+    }
+
     setSsaBusy(true);
     setFeedback(null);
-    setSsaResult(null);
+    setSsaLinkResult(null);
 
     try {
-      const monthLabel = MONTH_OPTIONS.find((m) => m.value === ssaMonth)?.label || '';
-      const resp = await fetch('/api/asaas/charge', {
+      const refLabel =
+        ssaMonth === 0
+          ? `Taxa de Matrícula ${academicYear}`
+          : `${MONTHS_SHORT[ssaMonth - 1]}/${academicYear}`;
+      const dueDate =
+        ssaInstallment?.due_date ||
+        `${academicYear}-${String(Math.max(1, ssaMonth)).padStart(2, '0')}-${String(
+          selectedStudent.due_day || 10
+        ).padStart(2, '0')}`;
+
+      const resp = await fetch('/api/gateway/charge', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -258,66 +384,61 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
         },
         body: JSON.stringify({
           studentId: selectedStudent.id,
-          installmentId: ssaInstallment?.id ?? null,
-          billingType: ssaMethod,
+          installmentId: ssaInstallment?.id || null,
           amount: numericVal,
-          dueDate: ssaInstallment?.due_date || new Date().toISOString().slice(0, 10),
-          description: `HP Academy SSA — ${selectedStudent.full_name} (${monthLabel}/${academicYear})`,
+          dueDate,
+          description: `HP Academy SSA — ${selectedStudent.full_name} (${refLabel})`,
         }),
       });
 
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'Erro ao emitir cobrança no Asaas.');
-
-      setSsaResult({
-        invoiceUrl: data.invoiceUrl,
-        pixPayload: data.pixPayload,
-        qrDataUrl: data.qrDataUrl,
-      });
-
-      const recipientPhone = selectedStudent.guardian_whatsapp || selectedStudent.whatsapp || '';
-      const recipientName = selectedStudent.guardian_name || selectedStudent.full_name;
-      const msg = applyChargeTemplate(defaultTemplate, {
-        nomeRespFinanceiro: recipientName,
-        valor: formatCurrencyBr(numericVal),
-        referencia: `SSA ${monthLabel}/${academicYear}`,
-        aluno: selectedStudent.full_name,
-      });
-
-      if (sendWhatsApp) {
-        if (!recipientPhone) {
-          throw new Error('Aluno/responsável não possui WhatsApp cadastrado.');
-        }
-        const waResp = await fetch('/api/billing/send-whatsapp', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${session?.access_token || ''}`,
-          },
-          body: JSON.stringify({
-            recipientPhone,
-            message: msg,
-            qrDataUrl: data.qrDataUrl,
-            pixCode: data.pixPayload,
-            invoiceUrl: data.invoiceUrl,
-          }),
-        });
-        const waJson = await waResp.json();
-        if (!waResp.ok) throw new Error(waJson.error || 'Erro ao disparar no WhatsApp.');
-      } else if (data.invoiceUrl) {
-        window.open(data.invoiceUrl, '_blank');
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.invoiceUrl) {
+        throw new Error(data.error || 'Não foi possível gerar o link de pagamento no gateway.');
       }
 
-      // Log em adm.charge_logs
+      setSsaLinkResult({
+        provider: data.provider || activeGateway,
+        invoiceUrl: data.invoiceUrl,
+      });
+
+      const msg = [
+        `Olá *${selectedStudent.guardian_name || selectedStudent.full_name}*! Tudo bem?`,
+        '',
+        `Segue o link de pagamento da mensalidade *SSA* (${refLabel}) do(a) aluno(a) *${selectedStudent.full_name}* no valor de *${formatCurrencyBr(numericVal)}*.`,
+        '',
+        'Pelo link abaixo você pode pagar por *PIX, Boleto ou Cartão*:',
+      ].join('\n');
+
+      const waResp = await fetch('/api/billing/send-whatsapp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session?.access_token || ''}`,
+        },
+        body: JSON.stringify({
+          recipientPhone,
+          message: msg,
+          invoiceUrl: data.invoiceUrl,
+        }),
+      });
+      const waData = await waResp.json().catch(() => ({}));
+      if (!waResp.ok) {
+        throw new Error(
+          waData.error || 'Link gerado no gateway, mas houve falha no envio pelo WhatsApp.'
+        );
+      }
+
       await admDb().from('charge_logs').insert({
-        installment_id: ssaInstallment?.id ?? null,
+        installment_id: ssaInstallment?.id || null,
         student_id: selectedStudent.id,
         billing_scope: 'SSA',
-        channel: sendWhatsApp ? 'whatsapp' : 'download_pdf',
-        recipient_phone: recipientPhone || null,
+        channel: 'whatsapp',
+        recipient_phone: recipientPhone,
         amount: numericVal,
-        pix_payload: data.pixPayload,
-        asaas_payment_id: data.paymentId,
+        asaas_payment_id: data.provider === 'asaas' ? data.paymentId : null,
+        gateway_provider: data.provider || activeGateway,
+        gateway_payment_id: data.paymentId || null,
+        gateway_invoice_url: data.invoiceUrl,
         message_body: msg,
         status: 'sent',
         sent_by: user?.id ?? null,
@@ -325,98 +446,154 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
 
       setFeedback({
         type: 'ok',
-        text: sendWhatsApp
-          ? 'Cobrança SSA emitida no Asaas e enviada no WhatsApp do responsável!'
-          : 'Cobrança SSA emitida no Asaas! Link/QR disponível abaixo.',
+        text: `Link de pagamento (${(data.provider || activeGateway).toUpperCase()}) enviado no WhatsApp com sucesso!`,
       });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao processar cobrança SSA.',
+        text: err instanceof Error ? err.message : 'Erro ao emitir cobrança SSA.',
       });
     } finally {
       setSsaBusy(false);
     }
   }
 
-  // Abre modal de confirmação Pix BR Code (ENEM / Particular)
-  async function handleOpenPixConfirmation() {
-    if (!selectedStudent) return;
+  // Abre modal de confirmação PIX para Cobrança ENEM
+  async function handlePrepareEnemPix() {
+    if (!selectedStudent || !selectedPartnerEnrollment) return;
     setFeedback(null);
 
-    const teacher = teachers.find((t) => t.id === partnerTeacherId);
-    if (!teacher) {
-      setFeedback({ type: 'err', text: 'Selecione o professor recebedor do Pix.' });
-      return;
-    }
-    if (!teacher.pix_key) {
+    if (!autoPartnerTeacher || !autoPartnerTeacher.pix_key) {
       setFeedback({
         type: 'err',
-        text: `O professor ${teacher.full_name} ainda não possui chave Pix cadastrada em Cadastros > Professores.`,
+        text: 'O professor titular desta matéria ainda não possui chave PIX cadastrada em Professores.',
       });
       return;
     }
 
     const numericVal = Number.parseFloat(partnerAmount.replace(',', '.'));
     if (!Number.isFinite(numericVal) || numericVal <= 0) {
-      setFeedback({ type: 'err', text: 'Informe um valor válido para gerar o Pix.' });
+      setFeedback({ type: 'err', text: 'Informe um valor válido para a cobrança ENEM.' });
       return;
     }
 
-    try {
-      const monthLabel = MONTH_OPTIONS.find((m) => m.value === partnerMonth)?.label || '';
-      const enr = partnerEnrollments.find((e) => e.id === partnerEnrollmentId);
-      const course = enr ? courseMap.get(enr.course_id) : null;
-      const sub = course ? subjectMap.get(course.subject_id) : null;
-      const refLabel = `${sub?.name || 'Aula'} (${monthLabel}/${academicYear})`;
-
-      const brCode = generatePixBrCode({
-        pixKey: teacher.pix_key,
-        receiverName: teacher.pix_receiver_name || teacher.full_name,
-        city: teacher.pix_city || 'RECIFE',
-        amount: numericVal,
-        txid: `HP${selectedStudent.registration_number}M${partnerMonth}`,
-        description: refLabel,
-      });
-
-      const qrDataUrl = await generatePixQrDataUrl(brCode);
-      const recipientName = selectedStudent.guardian_name || selectedStudent.full_name;
-      const recipientPhone = selectedStudent.guardian_whatsapp || selectedStudent.whatsapp || '';
-
-      const messagePreview = applyChargeTemplate(partnerMessage || defaultTemplate, {
-        nomeRespFinanceiro: recipientName,
-        valor: formatCurrencyBr(numericVal),
-        referencia: refLabel,
-        aluno: selectedStudent.full_name,
-      });
-
-      setConfirmModal({
-        open: true,
-        brCode,
-        qrDataUrl,
-        amount: numericVal,
-        messagePreview,
-        recipientName,
-        recipientPhone,
-        teacherName: teacher.full_name,
-        installmentId: partnerInstallment?.id ?? null,
-      });
-    } catch (err) {
+    const recipientPhone = selectedStudent.guardian_whatsapp || selectedStudent.whatsapp || '';
+    if (!recipientPhone) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao gerar QR Code Pix.',
+        text: 'Cadastre o WhatsApp do responsável financeiro na ficha do aluno.',
       });
+      return;
     }
+
+    const brCode = generatePixBrCode({
+      pixKey: autoPartnerTeacher.pix_key,
+      receiverName: autoPartnerTeacher.pix_receiver_name || autoPartnerTeacher.full_name,
+      city: autoPartnerTeacher.pix_city || 'RECIFE',
+      amount: numericVal,
+      txid: `HP${selectedStudent.registration_number.slice(-6)}M${partnerMonth}`,
+    });
+    const qrDataUrl = await generatePixQrDataUrl(brCode);
+
+    setConfirmModal({
+      open: true,
+      brCode,
+      qrDataUrl,
+      amount: numericVal,
+      messagePreview: partnerMessage,
+      recipientName: selectedStudent.guardian_name || selectedStudent.full_name,
+      recipientPhone,
+      teacherName: autoPartnerTeacher.full_name,
+      billingScope: selectedPartnerEnrollment.modality,
+      installmentId: partnerInstallment?.id || null,
+    });
+  }
+
+  // Abre modal de confirmação PIX para Aulas Particulares selecionadas
+  async function handlePreparePrivatePix() {
+    if (!selectedStudent || selectedPrivateIds.length === 0) return;
+    setFeedback(null);
+
+    const chosen = privateCharges.filter((c) => selectedPrivateIds.includes(c.id));
+    if (chosen.length === 0) return;
+
+    const teacherIds = Array.from(new Set(chosen.map((c) => c.teacher_id).filter(Boolean)));
+    if (teacherIds.length !== 1) {
+      setFeedback({
+        type: 'err',
+        text: 'Selecione aulas particulares de um mesmo professor por envio (cada professor tem sua chave PIX).',
+      });
+      return;
+    }
+
+    const tea = teacherMap.get(teacherIds[0]!);
+    if (!tea || !tea.pix_key) {
+      setFeedback({
+        type: 'err',
+        text: `O(a) professor(a) ${tea?.full_name || ''} não possui chave PIX cadastrada.`,
+      });
+      return;
+    }
+
+    const recipientPhone = selectedStudent.guardian_whatsapp || selectedStudent.whatsapp || '';
+    if (!recipientPhone) {
+      setFeedback({
+        type: 'err',
+        text: 'Cadastre o WhatsApp do responsável financeiro na ficha do aluno.',
+      });
+      return;
+    }
+
+    const totalAmount = chosen.reduce((acc, c) => acc + Number(c.amount || 0), 0);
+    const datesList = chosen
+      .map((c) =>
+        new Date(`${c.lesson_date}T12:00:00`).toLocaleDateString('pt-BR', {
+          day: '2-digit',
+          month: '2-digit',
+        })
+      )
+      .join(', ');
+
+    const messagePreview = [
+      `Olá *${selectedStudent.guardian_name || selectedStudent.full_name}*! Tudo bem?`,
+      '',
+      `Segue o PIX referente a *${chosen.length} aula(s) particular(es)* do(a) aluno(a) *${selectedStudent.full_name}* com o(a) Prof. *${tea.full_name}*:`,
+      '',
+      `• *Datas:* ${datesList}`,
+      `• *Valor total:* ${formatCurrencyBr(totalAmount)}`,
+      '',
+      'Você pode escanear o QR Code acima ou usar o código *Pix Copia e Cola* enviado logo abaixo.',
+      '',
+      '— *Equipe HP Academy*',
+    ].join('\n');
+
+    const brCode = generatePixBrCode({
+      pixKey: tea.pix_key,
+      receiverName: tea.pix_receiver_name || tea.full_name,
+      city: tea.pix_city || 'RECIFE',
+      amount: totalAmount,
+      txid: `HPPART${selectedStudent.registration_number.slice(-6)}`,
+    });
+    const qrDataUrl = await generatePixQrDataUrl(brCode);
+
+    setConfirmModal({
+      open: true,
+      brCode,
+      qrDataUrl,
+      amount: totalAmount,
+      messagePreview,
+      recipientName: selectedStudent.guardian_name || selectedStudent.full_name,
+      recipientPhone,
+      teacherName: tea.full_name,
+      billingScope: 'PARTICULAR',
+      installmentId: null,
+    });
   }
 
   async function handleConfirmSendPix() {
     if (!confirmModal || !selectedStudent) return;
-    if (!confirmModal.recipientPhone) {
-      setFeedback({ type: 'err', text: 'Responsável financeiro não possui WhatsApp cadastrado.' });
-      return;
-    }
-
     setSendingPix(true);
+    setFeedback(null);
     try {
       const resp = await fetch('/api/billing/send-whatsapp', {
         method: 'POST',
@@ -431,17 +608,13 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
           pixCode: confirmModal.brCode,
         }),
       });
-
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        throw new Error(data.error || 'Erro ao enviar Pix via Evolution API.');
-      }
+      if (!resp.ok) throw new Error(data.error || 'Erro ao disparar cobrança PIX no WhatsApp.');
 
-      const enr = partnerEnrollments.find((e) => e.id === partnerEnrollmentId);
       await admDb().from('charge_logs').insert({
         installment_id: confirmModal.installmentId,
         student_id: selectedStudent.id,
-        billing_scope: enr?.modality === 'PARTICULAR' ? 'PARTICULAR' : 'ENEM',
+        billing_scope: confirmModal.billingScope,
         channel: 'whatsapp',
         recipient_phone: confirmModal.recipientPhone,
         amount: confirmModal.amount,
@@ -454,34 +627,21 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
       setConfirmModal(null);
       setFeedback({
         type: 'ok',
-        text: `Pacote Pix (QR Code + Copia e Cola) enviado no WhatsApp de ${confirmModal.recipientName}!`,
+        text: `Cobrança PIX (${confirmModal.teacherName}) enviada no WhatsApp com sucesso!`,
       });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao disparar cobrança Pix.',
+        text: err instanceof Error ? err.message : 'Erro ao enviar PIX.',
       });
     } finally {
       setSendingPix(false);
     }
   }
 
-  function handleCopyBrCode(code: string) {
-    navigator.clipboard.writeText(code);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 1800);
-  }
-
-  function handleDownloadQr(qrDataUrl: string, fileName: string) {
-    const a = document.createElement('a');
-    a.href = qrDataUrl;
-    a.download = fileName;
-    a.click();
-  }
-
   if (loading) {
     return (
-      <div className="flex items-center justify-center py-16 text-sm text-[#5a6577] gap-2">
+      <div className="flex items-center justify-center py-16 gap-2 text-sm text-[#5a6577]">
         <Loader2 className="h-5 w-5 animate-spin text-[#012d63]" />
         Carregando central de cobrança...
       </div>
@@ -489,17 +649,18 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
   }
 
   return (
-    <div className="space-y-5">
-      {/* Seletor Único de Aluno no Topo */}
-      <section className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/60 p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
-            Selecionar Aluno
-          </span>
+    <div className="space-y-5 animate-view-in">
+      {/* PASSO 1 (SEMPRE VISÍVEL): SELETOR DE ALUNO */}
+      <section className="hp-card overflow-hidden">
+        <div className="hp-card-header">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+            <UserCheck className="h-4 w-4 text-[#eb5b29]" />
+            Selecionar Aluno para Cobrança
+          </div>
           <select
             value={academicYear}
             onChange={(e) => setAcademicYear(Number(e.target.value))}
-            className="rounded-lg border border-[#e5e9f0] bg-white px-2.5 py-1 text-xs font-bold text-[#012d63]"
+            className="rounded-lg border border-[#d0d9e6] bg-white px-2.5 py-1 text-xs font-bold text-[#012d63]"
           >
             {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
               <option key={y} value={y}>
@@ -509,49 +670,49 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
           </select>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="p-4 space-y-3">
           <div className="relative">
             <Search className="h-4 w-4 text-[#8a94a6] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={studentSearch}
               onChange={(e) => setStudentSearch(e.target.value)}
-              placeholder="Filtrar aluno por nome..."
-              className="w-full rounded-xl border border-[#e5e9f0] bg-white pl-9 pr-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+              placeholder="Filtrar aluno por nome ou matrícula..."
+              className="w-full rounded-xl border border-[#d0d9e6] bg-white pl-9 pr-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
             />
           </div>
+
           <select
             value={selectedStudentId}
             onChange={(e) => setSelectedStudentId(e.target.value)}
-            className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm font-bold text-[#012d63] focus:border-[#012d63] focus:outline-none"
+            className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2.5 text-sm font-semibold text-[#012d63] focus:border-[#012d63] focus:outline-none"
           >
-            <option value="">Escolha um aluno...</option>
+            <option value="">— Escolha um aluno para exibir as opções de cobrança —</option>
             {filteredStudents.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.full_name} (#{s.registration_number})
               </option>
             ))}
           </select>
-        </div>
 
-        {selectedStudent && (
-          <div className="rounded-xl bg-white border border-[#e5e9f0] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div>
-              <span className="text-[#8a94a6]">Responsável Financeiro: </span>
-              <strong className="text-[#0f1f38]">
-                {selectedStudent.guardian_name || selectedStudent.full_name}
-              </strong>
+          {selectedStudent && (
+            <div className="rounded-xl bg-[#f6f7f9] border border-[#d8e0ec] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>
+                Responsável:{' '}
+                <strong className="text-[#012d63]">
+                  {selectedStudent.guardian_name || selectedStudent.full_name}
+                </strong>
+              </span>
+              <span className="text-[#5a6577]">
+                WhatsApp:{' '}
+                <strong className="text-[#0f1f38]">
+                  {formatPhoneMask(selectedStudent.guardian_whatsapp || selectedStudent.whatsapp || '') ||
+                    'Não cadastrado'}
+                </strong>
+              </span>
             </div>
-            <div>
-              <span className="text-[#8a94a6]">WhatsApp: </span>
-              <strong className="text-[#012d63]">
-                {formatPhoneMask(
-                  selectedStudent.guardian_whatsapp || selectedStudent.whatsapp || ''
-                ) || 'Não cadastrado'}
-              </strong>
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </section>
 
       {feedback && (
@@ -567,328 +728,346 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
         </div>
       )}
 
-      {selectedStudent && (
-        <>
-          {/* BLOCO 1: SSA — Caixa Real HP (Integração Asaas) */}
-          <section className="rounded-2xl border border-[#e5e9f0] bg-white p-4 space-y-3.5 shadow-2xs">
-            <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-2.5">
-              <div className="flex items-center gap-2">
-                <Receipt className="h-4 w-4 text-[#eb5b29]" />
-                <h3 className="text-sm font-bold text-[#012d63]">Cobrança SSA (Caixa HP · Asaas)</h3>
-              </div>
-              <span className="rounded-full bg-[#012d63]/8 px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#012d63]">
-                SSA
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Mês de Referência
-                </label>
-                <select
-                  value={ssaMonth}
-                  onChange={(e) => setSsaMonth(Number(e.target.value))}
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#0f1f38]"
-                >
-                  {MONTH_OPTIONS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Modo de Pagamento
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(['PIX', 'BOLETO'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setSsaMethod(mode)}
-                      className={`rounded-xl py-2 text-xs font-bold border transition-all cursor-pointer ${
-                        ssaMethod === mode
-                          ? 'bg-[#012d63] text-white border-[#012d63]'
-                          : 'bg-[#f6f7f9] text-[#5a6577] border-[#e5e9f0]'
-                      }`}
-                    >
-                      {mode}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Valor (R$) <span className="font-normal text-[#8a94a6]">editável</span>
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={ssaAmount}
-                  onChange={(e) => setSsaAmount(e.target.value)}
-                  placeholder="0,00"
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-sm font-bold text-[#012d63]"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={ssaBusy}
-                onClick={() => handleEmitSsa(false)}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#012d63] text-[#012d63] hover:bg-[#012d63] hover:text-white px-4 py-2.5 text-xs font-bold uppercase transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                {ssaBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                Emitir e Baixar PDF/QR
-              </button>
-
-              <button
-                type="button"
-                disabled={ssaBusy}
-                onClick={() => handleEmitSsa(true)}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-4 py-2.5 text-xs font-bold uppercase shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                {ssaBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                Emitir e Enviar no WhatsApp
-              </button>
-            </div>
-
-            {ssaResult && (
-              <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-emerald-800">Fatura Asaas pronta!</span>
-                <div className="flex items-center gap-2">
-                  {ssaResult.invoiceUrl && (
-                    <a
-                      href={ssaResult.invoiceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg bg-white border border-emerald-300 px-2.5 py-1 font-bold text-emerald-800 hover:bg-emerald-100"
-                    >
-                      Abrir Fatura <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                  {ssaResult.pixPayload && (
-                    <button
-                      type="button"
-                      onClick={() => handleCopyBrCode(ssaResult.pixPayload!)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-white border border-emerald-300 px-2.5 py-1 font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-                    >
-                      <Copy className="h-3 w-3" /> Copiar Pix
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* BLOCO 2: ENEM / PARTICULAR — Pix BR Code direto para o Professor */}
-          <section className="rounded-2xl border border-[#e5e9f0] bg-white p-4 space-y-3.5 shadow-2xs">
-            <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-2.5">
-              <div className="flex items-center gap-2">
-                <QrCode className="h-4 w-4 text-[#eb5b29]" />
-                <h3 className="text-sm font-bold text-[#012d63]">Enviar PIX (ENEM / Particular)</h3>
-              </div>
-              <span className="rounded-full bg-[#eb5b29]/12 px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#eb5b29]">
-                Direto ao Professor
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {partnerEnrollments.length > 0 && (
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                    Matéria do Aluno
-                  </label>
-                  <select
-                    value={partnerEnrollmentId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setPartnerEnrollmentId(nextId);
-                      const enr = partnerEnrollments.find((x) => x.id === nextId);
-                      if (enr?.teacher_id) setPartnerTeacherId(enr.teacher_id);
-                    }}
-                    className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#0f1f38]"
-                  >
-                    {partnerEnrollments.map((enr) => {
-                      const c = courseMap.get(enr.course_id);
-                      const s = c ? subjectMap.get(c.subject_id) : null;
-                      return (
-                        <option key={enr.id} value={enr.id}>
-                          {enr.modality} — {s?.name || 'Matéria'}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Professor (Chave Pix)
-                </label>
-                <select
-                  value={partnerTeacherId}
-                  onChange={(e) => setPartnerTeacherId(e.target.value)}
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#0f1f38]"
-                >
-                  <option value="">Selecione o professor...</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.full_name} {t.pix_key ? '✓ Pix' : '(sem Pix)'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Mês de Referência
-                </label>
-                <select
-                  value={partnerMonth}
-                  onChange={(e) => setPartnerMonth(Number(e.target.value))}
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#0f1f38]"
-                >
-                  {MONTH_OPTIONS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                  Valor (R$) <span className="font-normal text-[#8a94a6]">embutido no BR Code</span>
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={partnerAmount}
-                  onChange={(e) => setPartnerAmount(e.target.value)}
-                  placeholder="0,00"
-                  className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-sm font-bold text-[#012d63]"
-                />
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-[#5a6577]">
-                  Mensagem WhatsApp (editável)
-                </label>
-                <span className="text-[10px] text-[#8a94a6]">
-                  Variáveis: {'{{nome_resp_financeiro}}'}, {'{{valor}}'}, {'{{referencia}}'}
-                </span>
-              </div>
-              <textarea
-                rows={3}
-                value={partnerMessage}
-                onChange={(e) => setPartnerMessage(e.target.value)}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] p-3 text-xs text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={handleOpenPixConfirmation}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white py-3 text-xs font-bold uppercase tracking-wide shadow-md shadow-[#eb5b29]/20 transition-all cursor-pointer"
-            >
-              <QrCode className="h-4 w-4" />
-              Gerar QR Code e Revisar Envio
-            </button>
-          </section>
-        </>
+      {/* EXIBIÇÃO PROGRESSIVA: SOMENTE APÓS SELECIONAR O ALUNO */}
+      {selectedStudent && loadingStudent && (
+        <div className="hp-card p-8 flex items-center justify-center gap-2 text-xs text-[#5a6577]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#012d63]" />
+          Verificando matrículas e parcelas de {selectedStudent.full_name}...
+        </div>
       )}
 
-      {/* Modal Obrigatório de Confirmação do Pix BR Code */}
-      {confirmModal?.open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/50 backdrop-blur-[2px]">
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-[#e5e9f0] max-h-[92dvh] overflow-y-auto space-y-4">
-            <div className="flex items-center justify-between">
+      {selectedStudent && !loadingStudent && (
+        <div className="space-y-5 animate-view-in">
+          {!hasSsaBlock && partnerEnrollments.length === 0 && privateCharges.length === 0 && (
+            <div className="hp-card p-6 text-center text-xs text-[#8a94a6]">
+              Este aluno não possui matrículas ativas nem aulas particulares pendentes para {academicYear}.
+            </div>
+          )}
+
+          {/* BLOCO 1: COBRANÇA SSA (Caixa HP — Link de Pagamento via Gateway Ativo) */}
+          {hasSsaBlock && (
+            <section className="hp-card overflow-hidden">
+              <div className="hp-card-header">
+                <div className="flex items-center gap-2">
+                  <Receipt className="h-4 w-4 text-[#012d63]" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
+                    Cobrança SSA
+                  </h3>
+                  <span className="rounded-full bg-[#012d63] text-white px-2.5 py-0.5 text-[10px] font-bold uppercase">
+                    Caixa HP
+                  </span>
+                </div>
+                <span className="rounded-full bg-white border border-[#d0d9e6] px-2.5 py-0.5 text-[10px] font-bold text-[#5a6577] uppercase">
+                  Gateway: {activeGateway === 'pagbank' ? 'PagBank' : 'Asaas'}
+                </span>
+              </div>
+
+              <div className="p-4 space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                      Mês de referência
+                    </label>
+                    <select
+                      value={ssaMonth}
+                      onChange={(e) => setSsaMonth(Number(e.target.value))}
+                      className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#012d63]"
+                    >
+                      {MONTH_OPTIONS.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                      Valor (R$)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={ssaAmount}
+                      onChange={(e) => setSsaAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-bold text-[#0f1f38]"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={ssaBusy || !ssaAmount}
+                  onClick={handleEmitSsaLink}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white py-2.5 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  {ssaBusy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  Gerar Link e Enviar no WhatsApp
+                </button>
+
+                {ssaLinkResult && (
+                  <div className="rounded-xl bg-[#f6f7f9] border border-[#d8e0ec] p-3 flex items-center justify-between gap-2 text-xs">
+                    <a
+                      href={ssaLinkResult.invoiceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 font-bold text-[#012d63] hover:underline truncate"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      Abrir link de pagamento ({ssaLinkResult.provider.toUpperCase()})
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(ssaLinkResult.invoiceUrl);
+                        setCopiedSsaLink(true);
+                        setTimeout(() => setCopiedSsaLink(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#d0d9e6] bg-white px-2.5 py-1 text-[11px] font-bold text-[#012d63] cursor-pointer shrink-0"
+                    >
+                      {copiedSsaLink ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                      {copiedSsaLink ? 'Copiado' : 'Copiar link'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* BLOCO 2: COBRANÇA ENEM (e demais cursos com Pix do Professor) */}
+          {partnerEnrollments.length > 0 && (
+            <section className="hp-card overflow-hidden">
+              <div className="hp-card-header flex-wrap gap-2">
+                <div className="flex items-center gap-2">
+                  <QrCode className="h-4 w-4 text-[#eb5b29]" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
+                    Cobrança ENEM
+                  </h3>
+                </div>
+                <span className="rounded-full bg-[#fff3ee] border border-[#f4c9b8] px-2.5 py-0.5 text-[10px] font-bold text-[#eb5b29]">
+                  {autoPartnerTeacher
+                    ? `PIX: Prof. ${autoPartnerTeacher.full_name}`
+                    : 'Professor sem PIX cadastrado'}
+                </span>
+              </div>
+
+              <div className="p-4 space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                      Matéria / Curso
+                    </label>
+                    <select
+                      value={partnerEnrollmentId}
+                      onChange={(e) => setPartnerEnrollmentId(e.target.value)}
+                      className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#012d63]"
+                    >
+                      {partnerEnrollments.map((enr) => {
+                        const crs = courseMap.get(enr.course_id);
+                        const sub = crs ? subjectMap.get(crs.subject_id) : null;
+                        const mod = MODALITY_LABELS[enr.modality] || enr.modality;
+                        return (
+                          <option key={enr.id} value={enr.id}>
+                            {mod} — {sub?.name || 'Matéria'}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                      Mês de referência
+                    </label>
+                    <select
+                      value={partnerMonth}
+                      onChange={(e) => setPartnerMonth(Number(e.target.value))}
+                      className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#012d63]"
+                    >
+                      {MONTH_OPTIONS.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                      Valor líquido (c/ desconto)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={partnerAmount}
+                      onChange={(e) => setPartnerAmount(e.target.value)}
+                      className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-bold text-[#0f1f38]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                    Mensagem WhatsApp (editável)
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={partnerMessage}
+                    onChange={(e) => setPartnerMessage(e.target.value)}
+                    className="w-full rounded-xl border border-[#d0d9e6] bg-white p-3 text-xs text-[#0f1f38] leading-relaxed focus:border-[#012d63] focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!partnerAmount || !autoPartnerTeacher?.pix_key}
+                  onClick={handlePrepareEnemPix}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] disabled:opacity-40 text-white py-2.5 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <QrCode className="h-4 w-4" />
+                  Gerar PIX e Revisar Envio no WhatsApp
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* BLOCO 3: COBRANÇA AULAS PARTICULARES (integrada aos X cards do Calendário) */}
+          {privateCharges.length > 0 && (
+            <section className="hp-card overflow-hidden">
+              <div className="hp-card-header">
+                <div className="flex items-center gap-2">
+                  <QrCode className="h-4 w-4 text-[#eb5b29]" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
+                    Cobrança Aulas Particulares ({privateCharges.length} pendente
+                    {privateCharges.length > 1 ? 's' : ''})
+                  </h3>
+                </div>
+              </div>
+
+              <div className="p-4 space-y-3">
+                <div className="space-y-1.5">
+                  {privateCharges.map((ch) => {
+                    const checked = selectedPrivateIds.includes(ch.id);
+                    const tea = ch.teacher_id ? teacherMap.get(ch.teacher_id) : null;
+                    const dt = new Date(`${ch.lesson_date}T12:00:00`).toLocaleDateString('pt-BR');
+                    return (
+                      <label
+                        key={ch.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-[#eb5b29] bg-[#fff7f4]'
+                            : 'border-[#d8e0ec] bg-white hover:bg-[#f6f7f9]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedPrivateIds((prev) => [...prev, ch.id]);
+                              } else {
+                                setSelectedPrivateIds((prev) => prev.filter((id) => id !== ch.id));
+                              }
+                            }}
+                            className="accent-[#eb5b29] rounded"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-bold text-[#012d63] truncate">
+                              Aula {ch.lesson_index}/{ch.lesson_total} — {dt}
+                            </p>
+                            <p className="text-[11px] text-[#5a6577] truncate">
+                              Prof. {tea?.full_name || 'Não informado'}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="font-extrabold text-[#0f1f38] shrink-0">
+                          {formatCurrencyBr(Number(ch.amount))}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={selectedPrivateIds.length === 0}
+                  onClick={handlePreparePrivatePix}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white py-2.5 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <Send className="h-4 w-4" />
+                  Cobrar {selectedPrivateIds.length} Aula(s) via PIX do Professor (
+                  {formatCurrencyBr(
+                    privateCharges
+                      .filter((c) => selectedPrivateIds.includes(c.id))
+                      .reduce((acc, c) => acc + Number(c.amount || 0), 0)
+                  )}
+                  )
+                </button>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Modal de Confirmação PIX (QR Code + Copia e Cola + Disparo WhatsApp) */}
+      {confirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#012d63]/45 backdrop-blur-[1.5px] animate-modal-backdrop">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-[#d0d9e6] bg-white p-5 space-y-4 animate-modal-enter">
+            <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
               <div>
-                <h3 className="text-base font-bold text-[#012d63]">Confirmar Envio de PIX</h3>
-                <p className="text-xs text-[#5a6577]">
-                  Recebedor: <strong>{confirmModal.teacherName}</strong>
+                <h3 className="text-sm font-bold text-[#012d63]">Confirmar Envio de PIX</h3>
+                <p className="text-[11px] text-[#5a6577]">
+                  Para: <strong>{confirmModal.recipientName}</strong> (
+                  {formatPhoneMask(confirmModal.recipientPhone)})
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setConfirmModal(null)}
-                className="p-1.5 rounded-lg text-[#8a94a6] hover:bg-[#f6f7f9] cursor-pointer"
+                className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Destinatário e Valor */}
-            <div className="rounded-2xl bg-[#f6f7f9] border border-[#e5e9f0] p-3 text-xs space-y-1">
-              <div className="flex justify-between">
-                <span className="text-[#5a6577]">Destinatário:</span>
-                <strong className="text-[#0f1f38]">{confirmModal.recipientName}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#5a6577]">WhatsApp:</span>
-                <strong className="text-[#012d63]">
-                  {formatPhoneMask(confirmModal.recipientPhone) || 'Não cadastrado'}
-                </strong>
-              </div>
-              <div className="flex justify-between pt-1 border-t border-[#e5e9f0]">
-                <span className="text-[#5a6577]">Valor embutido no Pix:</span>
-                <strong className="text-sm text-[#eb5b29]">
-                  {formatCurrencyBr(confirmModal.amount)}
-                </strong>
-              </div>
+            <div className="flex flex-col items-center gap-2 bg-[#f6f7f9] border border-[#d8e0ec] rounded-xl p-4">
+              <img
+                src={confirmModal.qrDataUrl}
+                alt="QR Code PIX"
+                className="h-44 w-44 rounded-lg bg-white p-2 border border-[#d0d9e6]"
+              />
+              <p className="text-sm font-extrabold text-[#012d63]">
+                {formatCurrencyBr(confirmModal.amount)}
+              </p>
+              <p className="text-[11px] text-[#5a6577]">Beneficiário: {confirmModal.teacherName}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(confirmModal.brCode);
+                  setCopiedCode(true);
+                  setTimeout(() => setCopiedCode(false), 1800);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#d0d9e6] bg-white px-3 py-1.5 text-[11px] font-bold text-[#012d63] cursor-pointer"
+              >
+                {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedCode ? 'PIX Copiado!' : 'Copiar código Pix Copia e Cola'}
+              </button>
             </div>
 
-            {/* QR Code */}
-            <div className="flex flex-col items-center gap-2">
-              <div className="rounded-2xl border border-[#e5e9f0] bg-white p-2 shadow-xs">
-                <img
-                  src={confirmModal.qrDataUrl}
-                  alt="QR Code Pix"
-                  className="h-48 w-48 object-contain"
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleCopyBrCode(confirmModal.brCode)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] hover:bg-white px-3 py-1.5 text-[11px] font-bold text-[#012d63] cursor-pointer"
-                >
-                  {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copiedCode ? 'Copiado!' : 'Copiar Copia e Cola'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleDownloadQr(confirmModal.qrDataUrl, `pix-${confirmModal.recipientName}.png`)
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] hover:bg-white px-3 py-1.5 text-[11px] font-bold text-[#5a6577] cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Baixar QR
-                </button>
-              </div>
-            </div>
-
-            {/* Prévia da mensagem */}
-            <div className="rounded-xl bg-[#f6f7f9] border border-[#e5e9f0] p-3 text-xs text-[#0f1f38] whitespace-pre-wrap">
+            <div className="rounded-xl border border-[#e5e9f0] bg-[#fafbfd] p-3 text-xs text-[#0f1f38] whitespace-pre-wrap leading-relaxed">
               {confirmModal.messagePreview}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#e5e9f0]">
               <button
                 type="button"
                 onClick={() => setConfirmModal(null)}
-                className="rounded-xl px-4 py-2.5 text-xs font-semibold text-[#5a6577] hover:bg-[#f6f7f9] cursor-pointer"
+                className="rounded-xl border border-[#d0d9e6] px-4 py-2 text-xs font-bold text-[#5a6577] cursor-pointer"
               >
                 Cancelar
               </button>
@@ -896,9 +1075,13 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
                 type="button"
                 disabled={sendingPix}
                 onClick={handleConfirmSendPix}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 text-xs font-bold uppercase shadow-sm disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2 text-xs font-bold cursor-pointer"
               >
-                {sendingPix ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                {sendingPix ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
                 Confirmar e Enviar no WhatsApp
               </button>
             </div>

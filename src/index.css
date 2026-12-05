@@ -102,11 +102,98 @@
   animation: fadeUpSoft 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.safe-pb {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+/* Hierarquia visual flat (sem sombras): cards brancos bem delimitados sobre canvas #f6f7f9 */
+.hp-card {
+  background-color: #ffffff;
+  border: 1px solid #d0d9e6;
+  border-radius: 1rem;
 }
 
-/* Impressão A4 minimalista (1 ata ou lote multipágina 1 ata/página) */
+.hp-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  background-color: #f4f6fa;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+/* Micro-interações e transições suaves */
+@keyframes modalBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes slideWeekLeft {
+  from {
+    opacity: 0.25;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideWeekRight {
+  from {
+    opacity: 0.25;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes viewFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-modal-backdrop {
+  animation: modalBackdropIn 0.18s ease-out both;
+}
+
+.animate-modal-enter {
+  animation: modalEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-slide-week-left {
+  animation: slideWeekLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-slide-week-right {
+  animation: slideWeekRight 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-view-in {
+  animation: viewFadeIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.safe-pb {
+  padding-bottom: max(5rem, env(safe-area-inset-bottom, 0px));
+}
+
+/* Impressão A4 minimalista (1 ata, lote multipágina ou grade do calendário) */
 @media print {
   @page {
     size: A4 portrait;
@@ -120,8 +207,20 @@
   .ata-print-sheet,
   .ata-print-sheet *,
   .ata-batch-print,
-  .ata-batch-print * {
+  .ata-batch-print *,
+  .calendar-print-sheet,
+  .calendar-print-sheet * {
     visibility: visible;
+  }
+
+  .calendar-print-sheet {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff !important;
+    padding: 0 !important;
+    border: none !important;
   }
 
   .ata-print-sheet {

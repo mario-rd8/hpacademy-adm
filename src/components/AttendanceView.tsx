@@ -44,7 +44,15 @@ interface BatchPrintSheet {
   rows: Array<{ studentName: string; present: boolean }>;
 }
 
-export function AttendanceView() {
+interface AttendanceViewProps {
+  initialPrefill?: {
+    classId: string;
+    sessionDate: string;
+    mode: 'past' | 'upcoming';
+  } | null;
+}
+
+export function AttendanceView({ initialPrefill }: AttendanceViewProps = {}) {
   const { user, session } = useAuth();
   const currentYear = new Date().getFullYear();
 
@@ -57,8 +65,10 @@ export function AttendanceView() {
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
 
-  const [selectedClassId, setSelectedClassId] = useState<string>('');
-  const [sessionDate, setSessionDate] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [selectedClassId, setSelectedClassId] = useState<string>(initialPrefill?.classId || '');
+  const [sessionDate, setSessionDate] = useState<string>(
+    initialPrefill?.sessionDate || new Date().toISOString().slice(0, 10)
+  );
 
   const [activeStudents, setActiveStudents] = useState<Student[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -99,14 +109,21 @@ export function AttendanceView() {
       setSubjects((subRes.data ?? []) as Subject[]);
       setTeachers((teaRes.data ?? []) as Teacher[]);
       setSchedules((schRes.data ?? []) as ClassSchedule[]);
-      if (clsList.length > 0) setSelectedClassId(clsList[0].id);
+      if (initialPrefill?.classId) {
+        setSelectedClassId(initialPrefill.classId);
+        setSessionDate(initialPrefill.sessionDate);
+        setHistoryClassFilter(initialPrefill.classId);
+        setViewTab('editor');
+      } else if (clsList.length > 0 && !selectedClassId) {
+        setSelectedClassId(clsList[0].id);
+      }
       setLoading(false);
     }
     loadBase();
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [initialPrefill]);
 
   const classMap = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
   const courseMap = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);

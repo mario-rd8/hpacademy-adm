@@ -19,9 +19,16 @@ import { StudentEnrollmentForm } from './StudentEnrollmentForm';
 interface StudentsViewProps {
   onDataChanged: () => void;
   onEmitBilling: (studentId: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  registerSaveHandler?: (fn: (() => Promise<boolean>) | null) => void;
 }
 
-export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps) {
+export function StudentsView({
+  onDataChanged,
+  onEmitBilling,
+  onDirtyChange,
+  registerSaveHandler,
+}: StudentsViewProps) {
   const [tab, setTab] = useState<'students' | 'reservations' | 'crm_queue'>('students');
   const [students, setStudents] = useState<Student[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
@@ -110,7 +117,11 @@ export function StudentsView({ onDataChanged, onEmitBilling }: StudentsViewProps
         studentId={selectedStudentId}
         prefillLead={prefillLead}
         prefillReservation={prefillReservation}
+        onDirtyChange={onDirtyChange}
+        registerSaveHandler={registerSaveHandler}
         onBack={() => {
+          onDirtyChange?.(false);
+          registerSaveHandler?.(null);
           setSelectedStudentId(null);
           setPrefillLead(null);
           setPrefillReservation(null);

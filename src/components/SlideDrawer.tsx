@@ -67,11 +67,11 @@ export function SlideDrawer({
       {/* Painel da Gaveta — desliza suavemente pela direita em desktop e mobile */}
       <section
         aria-label={title}
-        className={`relative z-10 pointer-events-auto h-full bg-white shadow-2xl border-l border-[#e5e9f0] flex flex-col transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`relative z-10 pointer-events-auto h-full bg-[#f6f7f9] border-l border-[#d0d9e6] flex flex-col transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           expanded ? 'w-full' : 'w-full md:w-[640px] lg:w-[700px] max-w-full'
         } ${visible ? 'translate-x-0' : 'translate-x-full'}`}
       >
-        <header className="shrink-0 flex items-center justify-between gap-3 px-5 py-4 border-b border-[#e5e9f0] bg-white">
+        <header className="shrink-0 flex items-center justify-between gap-3 px-5 py-4 border-b border-[#d8e0ec] bg-white">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-[#012d63] tracking-tight truncate">
               {title}
@@ -91,7 +91,9 @@ export function SlideDrawer({
           </div>
         </header>
 
-        <div className="flex-1 overflow-y-auto px-5 py-5 safe-pb">{children}</div>
+        <div className="flex-1 overflow-y-auto px-5 pt-5 pb-24 sm:pb-20 safe-pb animate-view-in">
+          {children}
+        </div>
       </section>
     </div>
   );
