@@ -66,6 +66,7 @@ const DEFAULT_SETTINGS: AdmSettings = {
   payment_gateway_default: 'asaas',
   pagbank_environment: 'sandbox',
   default_private_lesson_price: 150,
+  default_late_fee: 100,
   feedback_whatsapp: '',
   pix_charge_template:
     'Olá {{nome_resp_financeiro}}! Segue o Pix da mensalidade referente a {{referencia}} no valor de {{valor}}. Você pode escanear o QR Code ou usar o código Pix Copia e Cola abaixo.',
@@ -687,6 +688,7 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             payment_gateway_default: settings.payment_gateway_default || 'asaas',
             pagbank_environment: settings.pagbank_environment || 'sandbox',
             default_private_lesson_price: Number(settings.default_private_lesson_price ?? 150),
+            default_late_fee: Number(settings.default_late_fee ?? 100),
             feedback_whatsapp: normalizePhoneToDb(settings.feedback_whatsapp || ''),
             pix_charge_template: settings.pix_charge_template,
             ssa_contract_template: settings.ssa_contract_template || '',
@@ -1191,11 +1193,11 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             </div>
           </div>
 
-          {/* Preço padrão Aula Particular & WhatsApp do Mário */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#e5e9f0]">
+          {/* Preço padrão Aula Particular, Acréscimo após vencimento & WhatsApp do Mário */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#e5e9f0]">
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Valor Sugerido da Aula Particular (R$)
+                Valor Aula Particular (R$)
               </label>
               <input
                 type="number"
@@ -1205,6 +1207,23 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
                 onChange={(e) =>
                   patchSettings({
                     default_private_lesson_price: Number.parseFloat(e.target.value) || 0,
+                  })
+                }
+                className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+                Acréscimo Pós-Venc. (R$)
+              </label>
+              <input
+                type="number"
+                step="10"
+                min="0"
+                value={settings.default_late_fee ?? 100}
+                onChange={(e) =>
+                  patchSettings({
+                    default_late_fee: Number.parseFloat(e.target.value) || 0,
                   })
                 }
                 className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
@@ -35,6 +36,21 @@ function normalizeSearchText(str: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+}
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatDueDateBr(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const parts = iso.slice(0, 10).split('-');
+  if (parts.length !== 3) return iso;
+  return `${parts[2]}/${parts[1]}`;
 }
 
 interface BillingViewProps {
@@ -235,6 +251,14 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     [students, selectedStudentId]
   );
 
+  const todayIso = getLocalTodayIso();
+
+  const studentLateFee = useMemo(() => {
+    if (!selectedStudent) return 0;
+    const v = selectedStudent.late_fee_amount;
+    return v != null && Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 100;
+  }, [selectedStudent]);
+
   // Separação progressiva: o aluno tem SSA (Caixa HP)? Tem ENEM/Professor? Tem Particular?
   const hasSsaBlock = useMemo(() => {
     const hasSsaEnrollment = enrollments.some((e) => {
@@ -254,20 +278,29 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     [enrollments, courseMap]
   );
 
-  // Auto-preenche valor do SSA quando muda mês ou parcelas
+  // Auto-preenche valor do SSA quando muda mês ou parcelas (com checagem automática de atraso)
   const ssaInstallment = useMemo(
     () =>
       installments.find((i) => i.billing_scope === 'SSA' && i.reference_month === ssaMonth) ?? null,
     [installments, ssaMonth]
   );
 
+  const ssaIsOverdue = useMemo(() => {
+    if (!ssaInstallment || ssaMonth === 0) return false;
+    if (ssaInstallment.status === 'paid') return false;
+    if (!ssaInstallment.due_date || studentLateFee <= 0) return false;
+    return ssaInstallment.due_date.slice(0, 10) < todayIso;
+  }, [ssaInstallment, ssaMonth, studentLateFee, todayIso]);
+
   useEffect(() => {
     if (ssaInstallment) {
-      setSsaAmount(Number(ssaInstallment.net_amount).toFixed(2));
+      const base = Number(ssaInstallment.net_amount);
+      const total = ssaIsOverdue ? base + studentLateFee : base;
+      setSsaAmount(total.toFixed(2));
     } else {
       setSsaAmount('');
     }
-  }, [ssaInstallment]);
+  }, [ssaInstallment, ssaIsOverdue, studentLateFee]);
 
   // Matrícula ENEM selecionada + Professor auto-carregado (sem seletor manual!)
   const selectedPartnerEnrollment = useMemo(
@@ -297,22 +330,37 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
     [installments, partnerEnrollmentId, partnerMonth]
   );
 
-  // 1. Auto-preenche valor líquido (já com desconto aplicado) quando muda aluno/matrícula/mês
+  const partnerIsOverdue = useMemo(() => {
+    if (!partnerInstallment || partnerMonth === 0) return false;
+    if (partnerInstallment.status === 'paid') return false;
+    if (!partnerInstallment.due_date || studentLateFee <= 0) return false;
+    return partnerInstallment.due_date.slice(0, 10) < todayIso;
+  }, [partnerInstallment, partnerMonth, studentLateFee, todayIso]);
+
+  // 1. Auto-preenche valor líquido (já com desconto aplicado + acréscimo pós-vencimento se em atraso)
   useEffect(() => {
     if (!selectedStudent || !selectedPartnerEnrollment) return;
 
-    const amountNum = partnerInstallment
+    const baseAmount = partnerInstallment
       ? Number(partnerInstallment.net_amount)
       : partnerMonth === 0
         ? Number(selectedPartnerEnrollment.enrollment_fee)
         : Number(selectedPartnerEnrollment.net_monthly_fee);
 
-    if (Number.isFinite(amountNum) && amountNum > 0) {
-      setPartnerAmount(amountNum.toFixed(2));
+    if (Number.isFinite(baseAmount) && baseAmount > 0) {
+      const finalAmount = partnerIsOverdue ? baseAmount + studentLateFee : baseAmount;
+      setPartnerAmount(finalAmount.toFixed(2));
     } else {
       setPartnerAmount('');
     }
-  }, [selectedStudent, selectedPartnerEnrollment, partnerInstallment, partnerMonth]);
+  }, [
+    selectedStudent,
+    selectedPartnerEnrollment,
+    partnerInstallment,
+    partnerMonth,
+    partnerIsOverdue,
+    studentLateFee,
+  ]);
 
   // 2. Regenera automaticamente a mensagem WhatsApp ENEM sempre que o valor (ou matéria/mês) mudar
   useEffect(() => {
@@ -862,6 +910,17 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
                   </div>
                 </div>
 
+                {ssaIsOverdue && ssaInstallment && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800 flex items-center gap-2">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>
+                      Parcela vencida em <strong>{formatDueDateBr(ssaInstallment.due_date)}</strong> — aplicado acréscimo de{' '}
+                      <strong>+{formatCurrencyBr(studentLateFee)}</strong> sobre o valor original (
+                      {formatCurrencyBr(Number(ssaInstallment.net_amount))}). Valor editável manualmente acima.
+                    </span>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={ssaBusy || !ssaAmount}
@@ -975,6 +1034,17 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
                     />
                   </div>
                 </div>
+
+                {partnerIsOverdue && partnerInstallment && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800 flex items-center gap-2">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>
+                      Parcela vencida em <strong>{formatDueDateBr(partnerInstallment.due_date)}</strong> — aplicado acréscimo de{' '}
+                      <strong>+{formatCurrencyBr(studentLateFee)}</strong> sobre o valor original (
+                      {formatCurrencyBr(Number(partnerInstallment.net_amount))}). Valor editável manualmente acima.
+                    </span>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">

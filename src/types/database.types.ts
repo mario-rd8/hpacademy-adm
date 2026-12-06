@@ -224,6 +224,7 @@ export interface Student {
   guardian_email: string | null;
   format: ClassFormat;
   due_day: number;
+  late_fee_amount?: number;
   enrolled_at: string;
   notes: string | null;
   avatar_url: string | null;
@@ -362,6 +363,7 @@ export interface AdmSettings {
   payment_gateway_default?: PaymentGatewayProvider;
   pagbank_environment?: 'sandbox' | 'production';
   default_private_lesson_price?: number;
+  default_late_fee?: number;
   feedback_whatsapp: string;
   pix_charge_template: string;
   updated_at: string;

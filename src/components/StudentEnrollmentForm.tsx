@@ -141,6 +141,7 @@ export function StudentEnrollmentForm({
 
   const [format, setFormat] = useState<ClassFormat>('presencial');
   const [dueDay, setDueDay] = useState<number>(10);
+  const [lateFeeAmount, setLateFeeAmount] = useState<number>(100);
   const [enrolledAt, setEnrolledAt] = useState<string>(new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [active, setActive] = useState(true);
@@ -167,6 +168,17 @@ export function StudentEnrollmentForm({
   const [privateCharges, setPrivateCharges] = useState<PrivateLessonCharge[]>([]);
   const [togglingCardId, setTogglingCardId] = useState<string | null>(null);
   const [togglingPrivateId, setTogglingPrivateId] = useState<string | null>(null);
+
+  // Mini-modal para edição manual de valor / baixa nos cards do Acompanhamento Financeiro
+  const [cardModal, setCardModal] = useState<{
+    kind: 'installment' | 'private';
+    id: string;
+    title: string;
+    currentStatus: string;
+    amountStr: string;
+    notes: string;
+  } | null>(null);
+  const [savingCardModal, setSavingCardModal] = useState(false);
 
   // Churn (Cancelamento / Reativação)
   const [churnReasons, setChurnReasons] = useState<ChurnReason[]>([]);
@@ -199,7 +211,7 @@ export function StudentEnrollmentForm({
           admDb().from('teachers').select('*'),
           admDb()
             .from('settings')
-            .select('ssa_contract_path, ssa_contract_name, ssa_contract_template')
+            .select('ssa_contract_path, ssa_contract_name, ssa_contract_template, default_late_fee')
             .eq('id', true)
             .maybeSingle(),
           admDb().from('churn_reasons').select('*').eq('active', true).order('position'),
@@ -221,6 +233,9 @@ export function StudentEnrollmentForm({
           name: cfgRes.data.ssa_contract_name || null,
           template: cfgRes.data.ssa_contract_template || '',
         });
+        if (studentId === 'new' && cfgRes.data.default_late_fee != null) {
+          setLateFeeAmount(Number(cfgRes.data.default_late_fee) || 0);
+        }
       }
     }
     loadCatalogs();
@@ -282,6 +297,7 @@ export function StudentEnrollmentForm({
       setGuardianEmail(s.guardian_email || '');
       setFormat(s.format);
       setDueDay(s.due_day);
+      setLateFeeAmount(s.late_fee_amount != null ? Number(s.late_fee_amount) : 100);
       setEnrolledAt(s.enrolled_at);
       setNotes(s.notes || '');
       setActive(s.active);
@@ -730,6 +746,7 @@ export function StudentEnrollmentForm({
         guardian_email: guardianEmail.trim() || null,
         format,
         due_day: Math.min(28, Math.max(1, Number(dueDay) || 10)),
+        late_fee_amount: Math.max(0, Number(lateFeeAmount) || 0),
         enrolled_at: enrolledAt,
         notes: notes.trim() || null,
         avatar_url: avatarUrl,
@@ -943,26 +960,113 @@ export function StudentEnrollmentForm({
     setTimeout(restore, 1500);
   }
 
-  async function handleTogglePrivateChargePaid(charge: PrivateLessonCharge) {
-    setTogglingPrivateId(charge.id);
+  function openPrivateChargeModal(charge: PrivateLessonCharge) {
+    const tea = teachers.find((t) => t.id === charge.teacher_id);
+    const dt = charge.lesson_date
+      ? new Date(`${charge.lesson_date}T12:00:00`).toLocaleDateString('pt-BR')
+      : '';
+    setCardModal({
+      kind: 'private',
+      id: charge.id,
+      title: `Aula Particular ${charge.lesson_index}/${charge.lesson_total} (${dt}) — ${tea?.full_name || 'Professor'}`,
+      currentStatus: charge.status,
+      amountStr: Number(charge.paid_amount ?? charge.amount).toFixed(2),
+      notes: charge.notes || '',
+    });
+  }
+
+  function openInstallmentModal(inst: Installment, rowLabel: string) {
+    if (inst.status === 'not_applicable') return;
+    const monthLbl =
+      inst.reference_month === 0 ? 'MAT (Matrícula)' : `${MONTHS_SHORT[inst.reference_month - 1]}/${academicYear}`;
+    setCardModal({
+      kind: 'installment',
+      id: inst.id,
+      title: `${rowLabel} — ${monthLbl}`,
+      currentStatus: inst.status,
+      amountStr: Number(inst.paid_amount ?? inst.net_amount).toFixed(2),
+      notes: inst.notes || '',
+    });
+  }
+
+  async function handleCardModalAction(action: 'pay' | 'update_amount' | 'unpay') {
+    if (!cardModal) return;
+    const numericVal = Math.max(0, Number.parseFloat(cardModal.amountStr.replace(',', '.')) || 0);
+    setSavingCardModal(true);
     try {
-      const nextPaid = charge.status !== 'paid';
-      const { data, error } = await admDb()
-        .from('private_lesson_charges')
-        .update({
-          status: nextPaid ? 'paid' : 'pending',
-          paid_at: nextPaid ? new Date().toISOString() : null,
-          paid_amount: nextPaid ? charge.amount : null,
-          paid_by_user_id: nextPaid ? user?.id ?? null : null,
-        })
-        .eq('id', charge.id)
-        .select('*')
-        .single();
-      if (error) throw error;
-      setPrivateCharges((prev) =>
-        prev.map((c) => (c.id === charge.id ? (data as PrivateLessonCharge) : c))
-      );
+      if (cardModal.kind === 'installment') {
+        setTogglingCardId(cardModal.id);
+        const patch =
+          action === 'pay'
+            ? {
+                status: 'paid',
+                paid_at: new Date().toISOString(),
+                paid_amount: numericVal,
+                paid_by_user_id: user?.id ?? null,
+                paid_via: 'manual',
+                notes: cardModal.notes.trim() || null,
+              }
+            : action === 'unpay'
+              ? {
+                  status: 'pending',
+                  paid_at: null,
+                  paid_amount: null,
+                  paid_by_user_id: null,
+                  paid_via: null,
+                  notes: cardModal.notes.trim() || null,
+                }
+              : {
+                  net_amount: numericVal,
+                  notes: cardModal.notes.trim() || null,
+                };
+        const { data, error } = await admDb()
+          .from('installments')
+          .update(patch)
+          .eq('id', cardModal.id)
+          .select('*')
+          .single();
+        if (error) throw error;
+        setInstallments((prev) =>
+          prev.map((r) => (r.id === cardModal.id ? (data as Installment) : r))
+        );
+      } else {
+        setTogglingPrivateId(cardModal.id);
+        const patch =
+          action === 'pay'
+            ? {
+                status: 'paid',
+                paid_at: new Date().toISOString(),
+                paid_amount: numericVal,
+                paid_by_user_id: user?.id ?? null,
+                notes: cardModal.notes.trim() || null,
+              }
+            : action === 'unpay'
+              ? {
+                  status: 'pending',
+                  paid_at: null,
+                  paid_amount: null,
+                  paid_by_user_id: null,
+                  notes: cardModal.notes.trim() || null,
+                }
+              : {
+                  amount: numericVal,
+                  notes: cardModal.notes.trim() || null,
+                };
+        const { data, error } = await admDb()
+          .from('private_lesson_charges')
+          .update(patch)
+          .eq('id', cardModal.id)
+          .select('*')
+          .single();
+        if (error) throw error;
+        setPrivateCharges((prev) =>
+          prev.map((c) => (c.id === cardModal.id ? (data as PrivateLessonCharge) : c))
+        );
+      }
+      setCardModal(null);
     } finally {
+      setSavingCardModal(false);
+      setTogglingCardId(null);
       setTogglingPrivateId(null);
     }
   }
@@ -978,30 +1082,6 @@ export function StudentEnrollmentForm({
     if (!isEditing) return;
     setReceivedHandout((prev) => !prev);
     setFormDirty(true);
-  }
-
-  async function handleToggleCardPaid(inst: Installment) {
-    if (inst.status === 'not_applicable') return;
-    setTogglingCardId(inst.id);
-    try {
-      const nextPaid = inst.status !== 'paid';
-      const { data, error } = await admDb()
-        .from('installments')
-        .update({
-          status: nextPaid ? 'paid' : 'pending',
-          paid_at: nextPaid ? new Date().toISOString() : null,
-          paid_amount: nextPaid ? inst.net_amount : null,
-          paid_by_user_id: nextPaid ? user?.id ?? null : null,
-          paid_via: nextPaid ? 'manual' : null,
-        })
-        .eq('id', inst.id)
-        .select('*')
-        .single();
-      if (error) throw error;
-      setInstallments((prev) => prev.map((r) => (r.id === inst.id ? (data as Installment) : r)));
-    } finally {
-      setTogglingCardId(null);
-    }
   }
 
   if (loading) {
@@ -1383,8 +1463,8 @@ export function StudentEnrollmentForm({
           )}
         </div>
 
-        {/* Formato, Vencimento, Data da Matrícula, Observações & AV1/AV2/AV3 */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        {/* Formato, Vencimento, Acréscimo Pós-Vencimento, Data da Matrícula */}
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
           <div>
             <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
               Formato
@@ -1411,6 +1491,21 @@ export function StudentEnrollmentForm({
               disabled={!isEditing}
               value={dueDay}
               onChange={(e) => setDueDay(Number(e.target.value))}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              Após Venc. (+R$)
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="10"
+              disabled={!isEditing}
+              value={lateFeeAmount}
+              onChange={(e) => setLateFeeAmount(Number(e.target.value))}
+              title="Valor acrescido automaticamente na cobrança quando a parcela estiver vencida"
               className={inputClass}
             />
           </div>
@@ -1533,7 +1628,7 @@ export function StudentEnrollmentForm({
                 Acompanhamento Financeiro ({academicYear})
               </h3>
               <span className="text-[10px] text-[#8a94a6]">
-                Clique no card para marcar/desmarcar pago
+                Clique no card para editar valor ou confirmar pagamento
               </span>
             </div>
 
@@ -1542,7 +1637,7 @@ export function StudentEnrollmentForm({
                 label="SSA"
                 cards={ssaCards}
                 togglingCardId={togglingCardId}
-                onToggle={handleToggleCardPaid}
+                onToggle={(inst) => openInstallmentModal(inst, 'SSA')}
               />
             )}
 
@@ -1552,7 +1647,7 @@ export function StudentEnrollmentForm({
                 label={block.label}
                 cards={block.cards}
                 togglingCardId={togglingCardId}
-                onToggle={handleToggleCardPaid}
+                onToggle={(inst) => openInstallmentModal(inst, block.label)}
               />
             ))}
 
@@ -1578,8 +1673,8 @@ export function StudentEnrollmentForm({
                         key={ch.id}
                         type="button"
                         disabled={busy}
-                        onClick={() => handleTogglePrivateChargePaid(ch)}
-                        title={`Aula ${ch.lesson_index}/${ch.lesson_total} — ${tea?.full_name || 'Professor'} (${dateLabel}) • ${formatCurrencyBr(Number(ch.amount))} • ${isPaid ? 'Pago' : 'Pendente'}`}
+                        onClick={() => openPrivateChargeModal(ch)}
+                        title={`Aula ${ch.lesson_index}/${ch.lesson_total} — ${tea?.full_name || 'Professor'} (${dateLabel}) • ${formatCurrencyBr(Number(ch.paid_amount ?? ch.amount))} • ${isPaid ? 'Pago' : 'Pendente'}`}
                         className={`rounded-lg px-2 py-1.5 text-left border transition-colors cursor-pointer min-w-[82px] ${isPaid
                           ? 'bg-emerald-500 border-emerald-600 text-white'
                           : 'bg-[#f6f7f9] border-[#d0d9e6] text-[#0f1f38] hover:border-[#eb5b29]'
@@ -1595,7 +1690,7 @@ export function StudentEnrollmentForm({
                           {tea ? tea.full_name.split(' ')[0] : 'Prof.'}
                         </div>
                         <div className="text-[10px] font-extrabold mt-0.5">
-                          {busy ? '...' : `R$ ${Math.round(Number(ch.amount))}`}
+                          {busy ? '...' : `R$ ${Math.round(Number(ch.paid_amount ?? ch.amount))}`}
                         </div>
                       </button>
                     );
@@ -1735,6 +1830,109 @@ export function StudentEnrollmentForm({
           )}
         </div>
       </div>
+
+      {/* Mini-modal para editar valor manualmente / confirmar pagamento do card */}
+      <AppModal
+        open={Boolean(cardModal)}
+        onClose={() => setCardModal(null)}
+        maxWidthClass="max-w-sm"
+      >
+        {cardModal && (
+          <div className="p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-2.5">
+              <div>
+                <h3 className="text-sm font-bold text-[#012d63]">Lançar / Editar Valor</h3>
+                <p className="text-[11px] text-[#5a6577]">{cardModal.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCardModal(null)}
+                className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                  Valor (R$) — editável para descontos ou acréscimos
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={cardModal.amountStr}
+                  onChange={(e) =>
+                    setCardModal((prev) => (prev ? { ...prev, amountStr: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-base font-extrabold text-[#012d63] focus:border-[#012d63] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                  Observação (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={cardModal.notes}
+                  onChange={(e) =>
+                    setCardModal((prev) => (prev ? { ...prev, notes: e.target.value } : null))
+                  }
+                  placeholder="Ex: Desconto pontual autorizado, acréscimo atraso..."
+                  className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs text-[#0f1f38]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-2 border-t border-[#e5e9f0]">
+              <button
+                type="button"
+                disabled={savingCardModal}
+                onClick={() => handleCardModalAction('pay')}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white py-2.5 text-xs font-bold cursor-pointer"
+              >
+                {savingCardModal ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                Confirmar Pagamento (Pago)
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={savingCardModal}
+                  onClick={() => handleCardModalAction('update_amount')}
+                  className="rounded-xl border border-[#012d63] bg-white hover:bg-[#f6f7f9] text-[#012d63] py-2 text-xs font-bold cursor-pointer"
+                >
+                  Apenas Salvar Valor
+                </button>
+                {cardModal.currentStatus === 'paid' ? (
+                  <button
+                    type="button"
+                    disabled={savingCardModal}
+                    onClick={() => handleCardModalAction('unpay')}
+                    className="rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    Voltar p/ Pendente
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setCardModal(null)}
+                    className="rounded-xl border border-[#d0d9e6] bg-white hover:bg-[#f6f7f9] text-[#5a6577] py-2 text-xs font-bold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </AppModal>
 
       {/* Modal de Alterações Não Salvas ao clicar em Voltar */}
       <UnsavedChangesModal
@@ -2216,7 +2414,7 @@ function InstallmentRow({
             >
               <div className="text-[9px] font-bold leading-tight">{slot.short}</div>
               <div className="text-[9px] font-bold leading-tight mt-0.5">
-                {busy ? '...' : isNA ? 'N/A' : Math.round(Number(card.net_amount))}
+                {busy ? '...' : isNA ? 'N/A' : Math.round(Number(card.paid_amount ?? card.net_amount))}
               </div>
             </button>
           );
