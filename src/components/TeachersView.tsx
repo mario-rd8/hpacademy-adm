@@ -24,6 +24,19 @@ import {
   normalizePhoneToDb,
   removeAccentsUpper,
 } from '../utils/format';
+import { DEFAULT_SSA_CONTRACT_TEMPLATE } from '../utils/contractTemplates';
+
+function adaptSettingsTemplateForTeacher(raw: string): string {
+  const base = (raw || '').trim() || DEFAULT_SSA_CONTRACT_TEMPLATE;
+  let adapted = base.replace(
+    /celebrado\s+entre\s+[\s\S]*?,\s*doravante\s+denominado(?:\(a\))?/i,
+    'celebrado entre {{professor}}, inscrito(a) no CPF/CNPJ nº {{cpf_professor}}, doravante denominado(a)'
+  );
+  adapted = adapted
+    .replace(/ESPAÇO QUÍMICA PROFESSOR PAULO WENDEL EIRELI\s*[–-]\s*EPP/gi, '{{professor}}')
+    .replace(/18\.813\.065\/0001-11/g, '{{cpf_professor}}');
+  return adapted;
+}
 
 const EMPTY_TEACHER: Omit<Teacher, 'id' | 'created_at' | 'updated_at'> = {
   full_name: '',
@@ -58,6 +71,7 @@ export function TeachersView() {
   const [form, setForm] = useState<Omit<Teacher, 'id' | 'created_at' | 'updated_at'>>(EMPTY_TEACHER);
   const [saving, setSaving] = useState(false);
   const [uploadingContract, setUploadingContract] = useState(false);
+  const [loadingDefaultContract, setLoadingDefaultContract] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Cards de Aluguel (JAN–DEZ)
@@ -168,6 +182,32 @@ export function TeachersView() {
     } finally {
       setUploadingContract(false);
       e.target.value = '';
+    }
+  }
+
+  async function handleUseDefaultContract() {
+    setLoadingDefaultContract(true);
+    setFeedback(null);
+    try {
+      const { data } = await admDb()
+        .from('settings')
+        .select('ssa_contract_template')
+        .eq('id', true)
+        .maybeSingle();
+      const settingsText = (data as { ssa_contract_template?: string } | null)?.ssa_contract_template || '';
+      const adapted = adaptSettingsTemplateForTeacher(settingsText);
+      setForm((prev) => ({ ...prev, contract_template: adapted }));
+      setFeedback({
+        type: 'ok',
+        text: 'Contrato padrão carregado com os campos automáticos {{professor}} e dos alunos! Clique em Salvar Alterações para gravar.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao carregar contrato padrão das configurações.',
+      });
+    } finally {
+      setLoadingDefaultContract(false);
     }
   }
 
@@ -608,25 +648,40 @@ export function TeachersView() {
 
         {/* Contrato PDF do Professor (ENEM / Particular) */}
         <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
               <FileText className="h-4 w-4 text-[#eb5b29]" />
               Contrato do Professor (PDF · ENEM / Particular)
             </div>
-            <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors">
-              {uploadingContract ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Upload className="h-3.5 w-3.5" />
-              )}
-              {form.contract_path ? 'Substituir PDF' : 'Anexar PDF'}
-              <input
-                type="file"
-                accept="application/pdf"
-                className="hidden"
-                onChange={handleUploadContract}
-              />
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={loadingDefaultContract}
+                onClick={handleUseDefaultContract}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white disabled:opacity-50 px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors"
+              >
+                {loadingDefaultContract ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5" />
+                )}
+                Usar contrato padrão
+              </button>
+              <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors">
+                {uploadingContract ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+                {form.contract_path ? 'Substituir PDF' : 'Anexar PDF'}
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  className="hidden"
+                  onChange={handleUploadContract}
+                />
+              </label>
+            </div>
           </div>
           <p className="text-xs text-[#5a6577]">
             {form.contract_name ? (

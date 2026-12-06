@@ -95,7 +95,11 @@ export function StudentEnrollmentForm({
   const [saving, setSaving] = useState(false);
   const [academicYear, setAcademicYear] = useState<number>(currentYear);
   const [isEditing, setIsEditing] = useState<boolean>(studentId === 'new');
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+    linkUrl?: string;
+  } | null>(null);
 
   // Catálogos
   const [schools, setSchools] = useState<School[]>([]);
@@ -683,19 +687,31 @@ export function StudentEnrollmentForm({
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || 'Erro ao gerar e enviar contrato(s).');
-
-      if (Array.isArray(data.contracts) && data.contracts.length > 0) {
-        setStudentContracts((prev) => [...(data.contracts as StudentContract[]), ...prev]);
+      if (!Array.isArray(data.contracts) || data.contracts.length === 0) {
+        throw new Error(
+          'Nenhum contrato foi salvo no banco de dados. Verifique a migration de contratos e tente novamente.'
+        );
       }
 
+      setStudentContracts((prev) => [...(data.contracts as StudentContract[]), ...prev]);
+
       setContractModalOpen(false);
+      const timeNow = new Date().toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const sentList: string[] = [];
+      if (data.channels?.email) sentList.push('E-mail ✅');
+      if (data.channels?.whatsapp) sentList.push('WhatsApp ✅');
+      const sentSuffix = sentList.length > 0 ? ` [${sentList.join(' · ')}]` : '';
       const warnSuffix =
         Array.isArray(data.warnings) && data.warnings.length > 0
           ? ` (Avisos: ${data.warnings.join('; ')})`
           : '';
       setFeedback({
         type: 'ok',
-        text: `${data.contracts?.length || applicableContracts.length} contrato(s) digital(is) gerado(s) e enviado(s)!${warnSuffix}`,
+        text: `${data.contracts.length} contrato(s) salvo(s) às ${timeNow}${sentSuffix}.${warnSuffix}`,
+        linkUrl: typeof data.envelopeSignUrl === 'string' ? data.envelopeSignUrl : undefined,
       });
     } catch (err) {
       setFeedback({
@@ -1608,13 +1624,36 @@ export function StudentEnrollmentForm({
 
         {feedback && (
           <div
-            className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${feedback.type === 'ok'
+            className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center justify-between gap-2 ${feedback.type === 'ok'
               ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
               : 'bg-red-50 border border-red-200 text-red-700'
               }`}
           >
-            {feedback.type === 'ok' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-            <span>{feedback.text}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              {feedback.type === 'ok' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+              <span className="break-words">{feedback.text}</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {feedback.linkUrl && (
+                <a
+                  href={feedback.linkUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#012d63] hover:bg-[#001f47] text-white px-2.5 py-1 text-[11px] font-bold"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Abrir link
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setFeedback(null)}
+                title="Fechar aviso"
+                className="p-1 rounded-md opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </form>

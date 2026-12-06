@@ -1698,10 +1698,70 @@ async function handleApi(req, res, pathname) {
         ? items[0].title
         : `${items.length} Contratos (${envelopeTitles.join(' · ')})`;
 
+    // 1. PRIMEIRO grava cada contrato individualmente no banco (com seu próprio token, texto congelado e Hash SHA-256),
+    // todos ligados pelo mesmo envelope_token. Nunca envia link sem antes confirmar a gravação!
+    const rowsToInsert = items.map((item) => {
+      const individualToken = crypto.randomBytes(18).toString('hex');
+      const renderedBody = renderContractTemplate(item.template, {
+        nome_aluno: student.full_name,
+        matricula: student.registration_number,
+        nome_responsavel: recipientName,
+        cpf_responsavel: recipientCpf || 'Não informado',
+        email_responsavel: recipientEmail || 'Não informado',
+        whatsapp_responsavel: student.guardian_whatsapp || student.whatsapp || 'Não informado',
+        cursos_turmas: item.coursesSummary || 'Conforme matrícula',
+        valor_mensal: item.monthlyTotalLabel || 'Conforme plano contratado',
+        dia_vencimento: String(student.due_day || 10),
+        ano_letivo: String(academicYear || new Date().getFullYear()),
+        data_hoje: todayBr,
+        professor: item.teacherName || 'HP Academy',
+        cpf_professor: item.teacherCpf || 'Não informado',
+      });
+      const documentHash = crypto.createHash('sha256').update(renderedBody, 'utf8').digest('hex');
+
+      return {
+        token: individualToken,
+        envelope_token: envelopeToken,
+        student_id: student.id,
+        academic_year: Number(academicYear) || new Date().getFullYear(),
+        scope: item.scope || 'SSA',
+        teacher_id: item.teacherId || null,
+        title: item.title,
+        rendered_body: renderedBody,
+        document_hash: documentHash,
+        status: 'pending',
+        sent_channels: { email: false, whatsapp: false },
+        recipient_name: recipientName,
+        recipient_email: recipientEmail || null,
+        recipient_phone: recipientPhone || null,
+        recipient_cpf: recipientCpf || null,
+        created_by: user.id,
+      };
+    });
+
+    const insResp = await supabaseRest('adm', 'student_contracts', {
+      method: 'POST',
+      prefer: 'return=representation',
+      body: rowsToInsert,
+    });
+    if (!insResp.ok) {
+      const dbErrText = await insResp.text().catch(() => '');
+      console.error('[Create Contracts DB Error]', insResp.status, dbErrText);
+      return sendJson(res, 500, {
+        error: `Erro ao salvar contrato no banco de dados (HTTP ${insResp.status}). Verifique se a migration de contratos foi aplicada corretamente.${dbErrText ? ` Detalhe: ${dbErrText.slice(0, 220)}` : ''}`,
+      });
+    }
+    const createdContracts = await insResp.json();
+    if (!Array.isArray(createdContracts) || createdContracts.length === 0) {
+      return sendJson(res, 500, {
+        error: 'O banco não retornou os contratos criados. Tente novamente.',
+      });
+    }
+
     const channels = { email: false, whatsapp: false };
     const warnings = [];
 
-    // 1 único E-mail com o link do envelope
+    // 2. Só após confirmado no banco, envia 1 único E-mail com o link do envelope
     if (sendEmail) {
       if (!recipientEmail) {
         warnings.push('Responsável sem e-mail cadastrado');
@@ -1720,6 +1780,7 @@ async function handleApi(req, res, pathname) {
           });
           channels.email = true;
         } catch (mailErr) {
+          console.error('[Contract Email Send Error]', mailErr);
           warnings.push(
             `E-mail: ${mailErr instanceof Error ? mailErr.message : 'erro SMTP'}`
           );
@@ -1727,7 +1788,7 @@ async function handleApi(req, res, pathname) {
       }
     }
 
-    // 1 única mensagem no WhatsApp com o link do envelope
+    // 3. E 1 única mensagem no WhatsApp com o link do envelope
     if (sendWhatsApp) {
       const instanceName = await resolveClientWhatsAppInstance();
       if (recipientPhone.length < 12) {
@@ -1759,63 +1820,35 @@ async function handleApi(req, res, pathname) {
         if (evoResp.ok) {
           channels.whatsapp = true;
         } else {
-          warnings.push('WhatsApp: falha no envio');
+          const evoErr = await evoResp.text().catch(() => '');
+          console.error('[Contract WhatsApp Send Error]', evoResp.status, evoErr);
+          warnings.push(
+            `WhatsApp: falha no envio (${evoResp.status}${evoErr ? ` - ${evoErr.slice(0, 120)}` : ''})`
+          );
         }
       }
     }
 
-    // Grava cada contrato individualmente no banco (com seu próprio token, texto congelado e Hash SHA-256),
-    // todos ligados pelo mesmo envelope_token
-    const rowsToInsert = items.map((item) => {
-      const individualToken = crypto.randomBytes(18).toString('hex');
-      const renderedBody = renderContractTemplate(item.template, {
-        nome_aluno: student.full_name,
-        matricula: student.registration_number,
-        nome_responsavel: recipientName,
-        cpf_responsavel: recipientCpf || 'Não informado',
-        email_responsavel: recipientEmail || 'Não informado',
-        whatsapp_responsavel: student.guardian_whatsapp || student.whatsapp || 'Não informado',
-        cursos_turmas: item.coursesSummary || 'Conforme matrícula',
-        valor_mensal: item.monthlyTotalLabel || 'Conforme plano contratado',
-        dia_vencimento: String(student.due_day || 10),
-        ano_letivo: String(academicYear || new Date().getFullYear()),
-        data_hoje: todayBr,
-        professor: item.teacherName || 'HP Academy',
-        cpf_professor: item.teacherCpf || 'Não informado',
-      });
-      const documentHash = crypto.createHash('sha256').update(renderedBody, 'utf8').digest('hex');
-
-      return {
-        token: individualToken,
-        envelope_token: envelopeToken,
-        student_id: student.id,
-        academic_year: Number(academicYear) || new Date().getFullYear(),
-        scope: item.scope || 'SSA',
-        teacher_id: item.teacherId || null,
-        title: item.title,
-        rendered_body: renderedBody,
-        document_hash: documentHash,
-        status: 'pending',
-        sent_channels: channels,
-        recipient_name: recipientName,
-        recipient_email: recipientEmail || null,
-        recipient_phone: recipientPhone || null,
-        recipient_cpf: recipientCpf || null,
-        created_by: user.id,
-      };
-    });
-
-    const insResp = await supabaseRest('adm', 'student_contracts', {
-      method: 'POST',
-      prefer: 'return=representation',
-      body: rowsToInsert,
-    });
-    const createdContracts = insResp.ok ? await insResp.json() : [];
+    // 4. Atualiza os canais efetivamente enviados nos contratos gravados
+    if (channels.email || channels.whatsapp) {
+      await supabaseRest(
+        'adm',
+        `student_contracts?envelope_token=eq.${encodeURIComponent(envelopeToken)}`,
+        {
+          method: 'PATCH',
+          body: { sent_channels: channels },
+        }
+      );
+      for (const c of createdContracts) {
+        c.sent_channels = channels;
+      }
+    }
 
     return sendJson(res, 200, {
       ok: true,
       envelopeToken,
       envelopeSignUrl,
+      channels,
       contracts: createdContracts,
       warnings,
     });
