@@ -16,16 +16,18 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-# Estágio 2: Servidor Node.js leve (serve dist/ + API segura OpenRouter/Evolution/Asaas)
+# Estágio 2: Servidor Node.js leve (serve dist/ + API segura OpenRouter/Evolution/Asaas/SMTP)
 FROM node:20-alpine
 WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=3000
 
+COPY --from=builder /app/package*.json ./
+RUN npm ci --omit=dev
+
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.js ./server.js
-COPY --from=builder /app/package.json ./package.json
 
 EXPOSE 3000
 CMD ["node", "server.js"]
