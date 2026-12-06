@@ -199,6 +199,7 @@ export function TeachersView() {
         ssa_payout_per_student: Math.max(0, Number(form.ssa_payout_per_student) || 100),
         contract_path: form.contract_path || null,
         contract_name: form.contract_name || null,
+        contract_template: form.contract_template || '',
         active: form.active,
         notes: form.notes?.trim() || null,
       };
@@ -630,12 +631,24 @@ export function TeachersView() {
           <p className="text-xs text-[#5a6577]">
             {form.contract_name ? (
               <>
-                Contrato anexado: <strong className="text-[#012d63]">{form.contract_name}</strong>
+                PDF anexo opcional: <strong className="text-[#012d63]">{form.contract_name}</strong>
               </>
             ) : (
-              'Nenhum contrato PDF anexado ainda.'
+              'Opcionalmente anexe um PDF ou preencha o texto digital abaixo para assinatura eletrônica.'
             )}
           </p>
+          <div className="pt-2 border-t border-[#e5e9f0] space-y-1.5">
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
+              Texto do Contrato Digital (Assinatura Eletrônica ENEM)
+            </label>
+            <textarea
+              rows={5}
+              value={form.contract_template || ''}
+              onChange={(e) => setForm({ ...form, contract_template: e.target.value })}
+              placeholder="Cole o texto do contrato deste professor. Você pode usar {{nome_aluno}}, {{nome_responsavel}}, {{cpf_responsavel}}, {{cursos_turmas}}, {{valor_mensal}}, {{dia_vencimento}}, {{ano_letivo}}, {{data_hoje}}."
+              className="w-full rounded-xl border border-[#d0d9e6] bg-white p-3 text-xs text-[#0f1f38] leading-relaxed focus:border-[#012d63] focus:outline-none"
+            />
+          </div>
         </div>
 
         {feedback && (

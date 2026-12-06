@@ -139,6 +139,7 @@ export interface Teacher {
   ssa_payout_per_student: number;
   contract_path: string | null;
   contract_name: string | null;
+  contract_template?: string;
   active: boolean;
   notes: string | null;
   created_at: string;
@@ -350,6 +351,13 @@ export interface AdmSettings {
   agent_rules: string;
   ssa_contract_path: string | null;
   ssa_contract_name: string | null;
+  ssa_contract_template?: string;
+  smtp_provider?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_secure?: boolean;
+  smtp_user?: string;
+  smtp_from_name?: string;
   asaas_environment: 'sandbox' | 'production';
   payment_gateway_default?: PaymentGatewayProvider;
   pagbank_environment?: 'sandbox' | 'production';
@@ -363,6 +371,32 @@ export interface CrmWhatsAppSettings {
   instance_name: string;
   phone: string;
   status: 'connected' | 'disconnected' | 'connecting';
+}
+
+export interface StudentContract {
+  id: string;
+  token: string;
+  student_id: string;
+  academic_year: number;
+  scope: string;
+  teacher_id: string | null;
+  title: string;
+  rendered_body: string;
+  document_hash: string;
+  status: 'pending' | 'viewed' | 'signed' | 'cancelled';
+  sent_channels: { email?: boolean; whatsapp?: boolean };
+  recipient_name: string | null;
+  recipient_email: string | null;
+  recipient_phone: string | null;
+  recipient_cpf: string | null;
+  sent_at: string;
+  viewed_at: string | null;
+  signed_at: string | null;
+  signer_name: string | null;
+  signer_cpf: string | null;
+  signer_ip: string | null;
+  signer_user_agent: string | null;
+  created_at: string;
 }
 
 export interface MiniDashStats {

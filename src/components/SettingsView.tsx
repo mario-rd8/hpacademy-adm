@@ -9,9 +9,11 @@ import {
   EyeOff,
   FileText,
   Loader2,
+  Mail,
   MessageCircle,
   Plus,
   Save,
+  Send,
   ShieldCheck,
   Sparkles,
   Table2,
@@ -52,6 +54,13 @@ const DEFAULT_SETTINGS: AdmSettings = {
   agent_rules: '',
   ssa_contract_path: null,
   ssa_contract_name: null,
+  ssa_contract_template: '',
+  smtp_provider: 'hostinger',
+  smtp_host: 'smtp.hostinger.com',
+  smtp_port: 465,
+  smtp_secure: true,
+  smtp_user: '',
+  smtp_from_name: 'HP Academy',
   asaas_environment: 'sandbox',
   payment_gateway_default: 'asaas',
   pagbank_environment: 'sandbox',
@@ -111,6 +120,60 @@ const FALLBACK_PROGRAM_COURSES: ProgramCourse[] = [
     position: 4,
     active: true,
   },
+];
+
+const SMTP_PRESETS: Record<
+  string,
+  { label: string; host: string; port: number; secure: boolean; hint: string }
+> = {
+  hostinger: {
+    label: 'Hostinger',
+    host: 'smtp.hostinger.com',
+    port: 465,
+    secure: true,
+    hint: 'Use seu e-mail @hpacademy.com.br e a senha normal da conta.',
+  },
+  google: {
+    label: 'Google Workspace / Gmail',
+    host: 'smtp.gmail.com',
+    port: 465,
+    secure: true,
+    hint: 'Use uma "Senha de App" gerada em myaccount.google.com/apppasswords.',
+  },
+  titan: {
+    label: 'Titan Email',
+    host: 'smtp.titan.email',
+    port: 465,
+    secure: true,
+    hint: 'Use seu e-mail e a senha da conta Titan.',
+  },
+  zoho: {
+    label: 'Zoho Mail',
+    host: 'smtp.zoho.com',
+    port: 465,
+    secure: true,
+    hint: 'Use seu e-mail Zoho e senha de aplicativo.',
+  },
+  custom: {
+    label: 'Outro Servidor SMTP',
+    host: '',
+    port: 465,
+    secure: true,
+    hint: 'Informe manualmente o servidor SMTP e porta fornecidos pelo seu provedor.',
+  },
+};
+
+const CONTRACT_VARS = [
+  '{{nome_aluno}}',
+  '{{matricula}}',
+  '{{nome_responsavel}}',
+  '{{cpf_responsavel}}',
+  '{{email_responsavel}}',
+  '{{cursos_turmas}}',
+  '{{valor_mensal}}',
+  '{{dia_vencimento}}',
+  '{{ano_letivo}}',
+  '{{data_hoje}}',
 ];
 
 function slugifyCourseCode(input: string): string {
@@ -177,11 +240,23 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
   const [openRouterKey, setOpenRouterKey] = useState('');
   const [asaasKey, setAsaasKey] = useState('');
   const [pagbankToken, setPagbankToken] = useState('');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [showSmtpPw, setShowSmtpPw] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+  const [smtpFeedback, setSmtpFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
   const [secretsStatus, setSecretsStatus] = useState<{
     openrouter_configured: boolean;
     asaas_configured: boolean;
     pagbank_configured: boolean;
-  }>({ openrouter_configured: false, asaas_configured: false, pagbank_configured: false });
+    smtp_configured: boolean;
+  }>({
+    openrouter_configured: false,
+    asaas_configured: false,
+    pagbank_configured: false,
+    smtp_configured: false,
+  });
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -268,6 +343,7 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
                 openrouter_configured: Boolean(st.openrouter_configured),
                 asaas_configured: Boolean(st.asaas_configured),
                 pagbank_configured: Boolean(st.pagbank_configured),
+                smtp_configured: Boolean(st.smtp_configured),
               });
             }
           }
@@ -612,6 +688,13 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             default_private_lesson_price: Number(settings.default_private_lesson_price ?? 150),
             feedback_whatsapp: normalizePhoneToDb(settings.feedback_whatsapp || ''),
             pix_charge_template: settings.pix_charge_template,
+            ssa_contract_template: settings.ssa_contract_template || '',
+            smtp_provider: settings.smtp_provider || 'hostinger',
+            smtp_host: settings.smtp_host || '',
+            smtp_port: Number(settings.smtp_port || 465),
+            smtp_secure: settings.smtp_secure ?? true,
+            smtp_user: settings.smtp_user || '',
+            smtp_from_name: settings.smtp_from_name || 'HP Academy',
           },
           { onConflict: 'id' }
         );
@@ -649,7 +732,7 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
       }
 
       // 3. Salvar segredos no backend (se preenchidos)
-      if (openRouterKey.trim() || asaasKey.trim() || pagbankToken.trim()) {
+      if (openRouterKey.trim() || asaasKey.trim() || pagbankToken.trim() || smtpPassword.trim()) {
         const resp = await fetch('/api/settings/secrets', {
           method: 'POST',
           headers: {
@@ -660,6 +743,7 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             openrouter_api_key: openRouterKey.trim() || undefined,
             asaas_api_key: asaasKey.trim() || undefined,
             pagbank_token: pagbankToken.trim() || undefined,
+            smtp_password: smtpPassword.trim() || undefined,
           }),
         });
         if (resp.ok) {
@@ -668,10 +752,12 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             openrouter_configured: Boolean(st.openrouter_configured),
             asaas_configured: Boolean(st.asaas_configured),
             pagbank_configured: Boolean(st.pagbank_configured),
+            smtp_configured: Boolean(st.smtp_configured),
           });
           setOpenRouterKey('');
           setAsaasKey('');
           setPagbankToken('');
+          setSmtpPassword('');
         }
       }
 
@@ -693,6 +779,39 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
     registerSaveHandler?.(persistAll);
     return () => registerSaveHandler?.(null);
   });
+
+  async function handleTestSmtp() {
+    setTestingSmtp(true);
+    setSmtpFeedback(null);
+    try {
+      const resp = await fetch('/api/settings/smtp-test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session?.access_token || ''}`,
+        },
+        body: JSON.stringify({
+          smtp_host: settings.smtp_host,
+          smtp_port: settings.smtp_port,
+          smtp_secure: settings.smtp_secure,
+          smtp_user: settings.smtp_user,
+          smtp_from_name: settings.smtp_from_name,
+          smtp_password: smtpPassword.trim() || undefined,
+          testTo: settings.smtp_user,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || 'Falha ao conectar ao servidor de e-mail.');
+      setSmtpFeedback({ type: 'ok', text: data.message || 'Conexão SMTP validada com sucesso!' });
+    } catch (err) {
+      setSmtpFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao testar SMTP.',
+      });
+    } finally {
+      setTestingSmtp(false);
+    }
+  }
 
   async function handleSaveAll(e: FormEvent) {
     e.preventDefault();
@@ -1191,20 +1310,191 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
         </div>
       </section>
 
-      {/* 5. Contrato Padrão SSA (PDF único) */}
+      {/* 4.5 E-mail de Envio — Login Fácil (SMTP) */}
       <section className="hp-card overflow-hidden">
-        <div className="hp-card-header">
+        <div className="hp-card-header flex-wrap gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+            <Mail className="h-4 w-4 text-[#eb5b29]" />
+            E-mail de Envio — Login Fácil (SMTP)
+          </div>
+          {secretsStatus.smtp_configured && settings.smtp_user && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+              <ShieldCheck className="h-3 w-3" />
+              {settings.smtp_user} conectado
+            </span>
+          )}
+        </div>
+
+        <div className="p-4 space-y-3.5">
+          {/* Seletor rápido de provedor */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577]">
+              1. Escolha onde está hospedado seu e-mail
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {Object.entries(SMTP_PRESETS).map(([key, preset]) => {
+                const active = (settings.smtp_provider || 'hostinger') === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() =>
+                      patchSettings({
+                        smtp_provider: key,
+                        smtp_host: key === 'custom' ? settings.smtp_host || '' : preset.host,
+                        smtp_port: preset.port,
+                        smtp_secure: preset.secure,
+                      })
+                    }
+                    className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#012d63] text-white border-[#012d63]'
+                        : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-[#5a6577]">
+              {SMTP_PRESETS[settings.smtp_provider || 'hostinger']?.hint}
+            </p>
+          </div>
+
+          {/* Login: E-mail + Senha */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+                E-mail (Login)
+              </label>
+              <input
+                type="email"
+                value={settings.smtp_user || ''}
+                onChange={(e) => patchSettings({ smtp_user: e.target.value })}
+                placeholder="secretaria@hpacademy.com.br"
+                className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+                Senha do E-mail
+              </label>
+              <div className="relative">
+                <input
+                  type={showSmtpPw ? 'text' : 'password'}
+                  value={smtpPassword}
+                  onChange={(e) => {
+                    setSmtpPassword(e.target.value);
+                    markDirty();
+                  }}
+                  placeholder={
+                    secretsStatus.smtp_configured ? '•••••••••••• (mantida)' : 'Digite a senha...'
+                  }
+                  className="w-full rounded-xl border border-[#d0d9e6] bg-white pl-3 pr-9 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSmtpPw((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+                >
+                  {showSmtpPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Nome de exibição + Servidor avançado */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+                Nome do Remetente
+              </label>
+              <input
+                type="text"
+                value={settings.smtp_from_name || 'HP Academy'}
+                onChange={(e) => patchSettings({ smtp_from_name: e.target.value })}
+                placeholder="HP Academy"
+                className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs text-[#0f1f38]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+                Servidor SMTP
+              </label>
+              <input
+                type="text"
+                value={settings.smtp_host || ''}
+                onChange={(e) => patchSettings({ smtp_host: e.target.value })}
+                placeholder="smtp.hostinger.com"
+                className="w-full rounded-xl border border-[#d0d9e6] bg-[#f6f7f9] px-3 py-2 text-xs text-[#0f1f38]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+                Porta
+              </label>
+              <input
+                type="number"
+                value={settings.smtp_port ?? 465}
+                onChange={(e) => {
+                  const p = Number(e.target.value) || 465;
+                  patchSettings({ smtp_port: p, smtp_secure: p === 465 });
+                }}
+                className="w-full rounded-xl border border-[#d0d9e6] bg-[#f6f7f9] px-3 py-2 text-xs text-[#0f1f38]"
+              />
+            </div>
+          </div>
+
+          {smtpFeedback && (
+            <div
+              className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                smtpFeedback.type === 'ok'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-red-50 text-red-700 border border-red-200'
+              }`}
+            >
+              {smtpFeedback.text}
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 py-3 bg-[#f6f7f9] border-t border-[#e5e9f0] flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            disabled={testingSmtp || !settings.smtp_user}
+            onClick={handleTestSmtp}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white disabled:opacity-40 px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            {testingSmtp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            Testar Conexão
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => persistAll()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            Salvar E-mail
+          </button>
+        </div>
+      </section>
+
+      {/* 5. Contrato Padrão SSA (Digital com Assinatura Eletrônica + PDF opcional) */}
+      <section className="hp-card overflow-hidden">
+        <div className="hp-card-header flex-wrap gap-2">
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
             <FileText className="h-4 w-4 text-[#eb5b29]" />
-            Contrato Padrão SSA (PDF Único)
+            Contrato Digital SSA (Assinatura Eletrônica)
           </div>
-          <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors">
+          <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#d0d9e6] bg-white hover:border-[#012d63] text-[#012d63] px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors">
             {uploadingSsaContract ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Upload className="h-3.5 w-3.5" />
             )}
-            {settings.ssa_contract_path ? 'Substituir PDF' : 'Anexar PDF'}
+            {settings.ssa_contract_path ? 'Substituir PDF' : 'Anexar PDF (opcional)'}
             <input
               type="file"
               accept="application/pdf"
@@ -1213,17 +1503,48 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             />
           </label>
         </div>
-        <div className="p-4">
-          <p className="text-xs text-[#5a6577]">
-            {settings.ssa_contract_name ? (
-              <>
-                Arquivo ativo: <strong className="text-[#012d63]">{settings.ssa_contract_name}</strong>{' '}
-                (enviado automaticamente ao clicar em <em>Enviar Contrato</em> para alunos SSA).
-              </>
-            ) : (
-              'Nenhum contrato PDF do SSA anexado ainda. Os contratos de ENEM ficam no cadastro de cada professor.'
-            )}
-          </p>
+        <div className="p-4 space-y-3">
+          <div className="flex flex-wrap gap-1">
+            {CONTRACT_VARS.map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() =>
+                  patchSettings({
+                    ssa_contract_template: `${settings.ssa_contract_template || ''}${
+                      settings.ssa_contract_template ? ' ' : ''
+                    }${v}`,
+                  })
+                }
+                className="rounded-md bg-[#f6f7f9] border border-[#d0d9e6] hover:border-[#012d63] px-2 py-0.5 text-[10px] font-bold text-[#012d63] cursor-pointer"
+              >
+                + {v}
+              </button>
+            ))}
+          </div>
+          <textarea
+            rows={7}
+            value={settings.ssa_contract_template || ''}
+            onChange={(e) => patchSettings({ ssa_contract_template: e.target.value })}
+            placeholder="Cole ou edite o texto do contrato SSA usando as variáveis acima..."
+            className="w-full rounded-xl border border-[#d0d9e6] bg-white p-3 text-xs text-[#0f1f38] leading-relaxed focus:border-[#012d63] focus:outline-none"
+          />
+          {settings.ssa_contract_name && (
+            <p className="text-[11px] text-[#5a6577]">
+              PDF anexo opcional: <strong className="text-[#012d63]">{settings.ssa_contract_name}</strong>
+            </p>
+          )}
+        </div>
+        <div className="px-4 py-3 bg-[#f6f7f9] border-t border-[#e5e9f0] flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => persistAll()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            Salvar Contrato SSA
+          </button>
         </div>
       </section>
 

@@ -5,10 +5,13 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Copy,
   Edit3,
+  ExternalLink,
   FileDown,
   FileText,
   Loader2,
+  Mail,
   MessageCircle,
   Plus,
   Receipt,
@@ -37,6 +40,7 @@ import type {
   Reservation,
   School,
   Student,
+  StudentContract,
   Subject,
   Teacher,
 } from '../types/database.types';
@@ -98,10 +102,19 @@ export function StudentEnrollmentForm({
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [comboRules, setComboRules] = useState<ComboRule[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
-  const [ssaContract, setSsaContract] = useState<{ path: string | null; name: string | null }>({
+  const [ssaContract, setSsaContract] = useState<{
+    path: string | null;
+    name: string | null;
+    template: string;
+  }>({
     path: null,
     name: null,
+    template: '',
   });
+  const [studentContracts, setStudentContracts] = useState<StudentContract[]>([]);
+  const [sendViaWhatsApp, setSendViaWhatsApp] = useState(true);
+  const [sendViaEmail, setSendViaEmail] = useState(true);
+  const [copiedContractToken, setCopiedContractToken] = useState<string | null>(null);
 
   // WhatsApp photo + Envio de Contratos
   const [fetchingWaPhoto, setFetchingWaPhoto] = useState(false);
@@ -180,7 +193,11 @@ export function StudentEnrollmentForm({
           admDb().from('classes').select('*').eq('active', true).order('code'),
           admDb().from('combo_rules').select('*'),
           admDb().from('teachers').select('*'),
-          admDb().from('settings').select('ssa_contract_path, ssa_contract_name').eq('id', true).maybeSingle(),
+          admDb()
+            .from('settings')
+            .select('ssa_contract_path, ssa_contract_name, ssa_contract_template')
+            .eq('id', true)
+            .maybeSingle(),
           admDb().from('churn_reasons').select('*').eq('active', true).order('position'),
           admDb().from('program_courses').select('*').eq('active', true).order('position'),
         ]);
@@ -198,6 +215,7 @@ export function StudentEnrollmentForm({
         setSsaContract({
           path: cfgRes.data.ssa_contract_path || null,
           name: cfgRes.data.ssa_contract_name || null,
+          template: cfgRes.data.ssa_contract_template || '',
         });
       }
     }
@@ -210,7 +228,7 @@ export function StudentEnrollmentForm({
   // Carrega dados do aluno (ou pré-preenche lead do CRM)
   async function loadStudentData(targetId: string, year: number) {
     setLoading(true);
-    const [stuRes, enrRes, evalRes, instRes, attRes, privRes] = await Promise.all([
+    const [stuRes, enrRes, evalRes, instRes, attRes, privRes, ctrRes] = await Promise.all([
       admDb().from('students').select('*').eq('id', targetId).single(),
       admDb()
         .from('enrollments')
@@ -238,6 +256,13 @@ export function StudentEnrollmentForm({
         .neq('status', 'cancelled')
         .order('lesson_date', { ascending: true })
         .order('lesson_index', { ascending: true }),
+      admDb()
+        .from('student_contracts')
+        .select('*')
+        .eq('student_id', targetId)
+        .eq('academic_year', year)
+        .neq('status', 'cancelled')
+        .order('created_at', { ascending: false }),
     ]);
 
     if (stuRes.data) {
@@ -282,6 +307,7 @@ export function StudentEnrollmentForm({
 
     setInstallments((instRes.data ?? []) as Installment[]);
     setPrivateCharges((privRes.data ?? []) as PrivateLessonCharge[]);
+    setStudentContracts((ctrRes.data ?? []) as StudentContract[]);
 
     const attList = attRes.data ?? [];
     setAttendanceSummary({
@@ -520,65 +546,98 @@ export function StudentEnrollmentForm({
     }
   }
 
-  // Lista de contratos PDF aplicáveis a este aluno (SSA único + 1 por professor de ENEM/Particular)
+  // Lista de contratos digitais aplicáveis a este aluno (SSA único + 1 por professor ENEM/parceiro)
   const applicableContracts = useMemo(() => {
-    const list: Array<{ key: string; title: string; storagePath: string | null; fileName: string | null }> = [];
-    const hasSsa = enrollments.some((e) => SSA_MODALITIES.includes(e.modality));
-    if (hasSsa) {
+    const list: Array<{
+      key: string;
+      scope: string;
+      teacherId: string | null;
+      teacherName: string;
+      title: string;
+      template: string;
+      coursesSummary: string;
+      monthlyTotalLabel: string;
+    }> = [];
+
+    const ssaEnrs = enrollments.filter((e) => SSA_MODALITIES.includes(e.modality));
+    if (ssaEnrs.length > 0) {
+      const ssaSummary = ssaEnrs
+        .map((e) => {
+          const crs = courseMap.get(e.course_id);
+          const sub = crs ? subjectMap.get(crs.subject_id) : null;
+          const cls = e.class_id ? classMap.get(e.class_id) : null;
+          return `• ${e.modality.replace('_', ' ')} — ${sub?.name || 'Matéria'}${cls ? ` (${cls.code})` : ''}`;
+        })
+        .join('\n');
+      const ssaTotal = ssaEnrs.reduce((acc, e) => acc + Number(e.net_monthly_fee || 0), 0);
+      const defaultSsaTpl = `CONTRATO DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS — HP ACADEMY (SSA)\n\nCONTRATANTE: {{nome_responsavel}}, CPF {{cpf_responsavel}}, e-mail {{email_responsavel}}.\nALUNO(A): {{nome_aluno}} (Matrícula #{{matricula}}) • Ano Letivo {{ano_letivo}}.\n\nCURSOS E TURMAS CONTRATADOS:\n{{cursos_turmas}}\n\nVALOR MENSAL LÍQUIDO: {{valor_mensal}} (vencimento dia {{dia_vencimento}}).\n\nDeclaro estar ciente e de acordo com as condições acima, reconhecendo a validade jurídica deste aceite eletrônico (Lei nº 14.063/2020).\n\nRecife/PE, {{data_hoje}}.`;
+
       list.push({
         key: 'SSA',
+        scope: 'SSA',
+        teacherId: null,
+        teacherName: 'HP Academy',
         title: 'Contrato SSA (HP Academy)',
-        storagePath: ssaContract.path,
-        fileName: ssaContract.name,
+        template: ssaContract.template?.trim() || defaultSsaTpl,
+        coursesSummary: ssaSummary,
+        monthlyTotalLabel: formatCurrencyBr(ssaTotal),
       });
     }
 
     const teacherMapLocal = new Map(teachers.map((t) => [t.id, t]));
-    const addedTeachers = new Set<string>();
+    const partnerByTeacher = new Map<string, Enrollment[]>();
     for (const enr of enrollments) {
       if (SSA_MODALITIES.includes(enr.modality)) continue;
       const tId =
         enr.teacher_id ||
         courseTeachers.find((ct) => ct.course_id === enr.course_id)?.teacher_id ||
         null;
-      if (!tId || addedTeachers.has(tId)) continue;
-      addedTeachers.add(tId);
-      const t = teacherMapLocal.get(tId);
-      if (t) {
-        list.push({
-          key: `teacher-${t.id}`,
-          title: `Contrato ENEM/Particular — Prof. ${t.full_name}`,
-          storagePath: t.contract_path,
-          fileName: t.contract_name,
-        });
-      }
+      if (!tId) continue;
+      const arr = partnerByTeacher.get(tId) || [];
+      arr.push(enr);
+      partnerByTeacher.set(tId, arr);
     }
+
+    for (const [tId, enrList] of partnerByTeacher.entries()) {
+      const t = teacherMapLocal.get(tId);
+      if (!t) continue;
+      const summary = enrList
+        .map((e) => {
+          const crs = courseMap.get(e.course_id);
+          const sub = crs ? subjectMap.get(crs.subject_id) : null;
+          const cls = e.class_id ? classMap.get(e.class_id) : null;
+          return `• ${e.modality.replace('_', ' ')} — ${sub?.name || 'Matéria'}${cls ? ` (${cls.code})` : ''}`;
+        })
+        .join('\n');
+      const total = enrList.reduce((acc, e) => acc + Number(e.net_monthly_fee || 0), 0);
+      const defaultTeacherTpl = `CONTRATO DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS — PROF. {{professor}}\n\nCONTRATANTE: {{nome_responsavel}}, CPF {{cpf_responsavel}}, e-mail {{email_responsavel}}.\nALUNO(A): {{nome_aluno}} (Matrícula #{{matricula}}) • Ano Letivo {{ano_letivo}}.\n\nMATÉRIAS E TURMAS CONTRATADAS:\n{{cursos_turmas}}\n\nVALOR MENSAL LÍQUIDO: {{valor_mensal}} (vencimento dia {{dia_vencimento}}).\n\nDeclaro estar ciente e de acordo com as condições acima, reconhecendo a validade jurídica deste aceite eletrônico (Lei nº 14.063/2020).\n\nRecife/PE, {{data_hoje}}.`;
+
+      list.push({
+        key: `teacher-${t.id}`,
+        scope: enrList[0]?.modality || 'ENEM',
+        teacherId: t.id,
+        teacherName: t.full_name,
+        title: `Contrato ENEM — Prof. ${t.full_name}`,
+        template: t.contract_template?.trim() || defaultTeacherTpl,
+        coursesSummary: summary,
+        monthlyTotalLabel: formatCurrencyBr(total),
+      });
+    }
+
     return list;
-  }, [enrollments, ssaContract, teachers, courseTeachers]);
+  }, [enrollments, ssaContract, teachers, courseTeachers, courseMap, subjectMap, classMap]);
 
   async function handleSendContracts() {
-    if (!savedStudent) return;
-    const readyContracts = applicableContracts.filter((c) => Boolean(c.storagePath));
-    if (readyContracts.length === 0) {
-      setFeedback({
-        type: 'err',
-        text: 'Nenhum contrato PDF anexado para as modalidades/professores deste aluno.',
-      });
-      setContractModalOpen(false);
-      return;
-    }
-
-    const recipientPhone = savedStudent.guardian_whatsapp || savedStudent.whatsapp || '';
-    if (!recipientPhone) {
-      setFeedback({ type: 'err', text: 'Cadastre o WhatsApp do responsável financeiro.' });
-      setContractModalOpen(false);
+    if (!savedStudent || applicableContracts.length === 0) return;
+    if (!sendViaEmail && !sendViaWhatsApp) {
+      setFeedback({ type: 'err', text: 'Selecione ao menos um canal (WhatsApp ou E-mail).' });
       return;
     }
 
     setSendingContracts(true);
     setFeedback(null);
     try {
-      const resp = await fetch('/api/contracts/send', {
+      const resp = await fetch('/api/contracts/create-and-send', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -586,22 +645,35 @@ export function StudentEnrollmentForm({
         },
         body: JSON.stringify({
           studentId: savedStudent.id,
-          studentName: savedStudent.full_name,
-          recipientName: savedStudent.guardian_name || savedStudent.full_name,
-          recipientPhone,
-          contracts: readyContracts.map((c) => ({
+          academicYear,
+          sendEmail: sendViaEmail,
+          sendWhatsApp: sendViaWhatsApp,
+          items: applicableContracts.map((c) => ({
+            scope: c.scope,
+            teacherId: c.teacherId,
+            teacherName: c.teacherName,
             title: c.title,
-            storagePath: c.storagePath,
-            fileName: c.fileName,
+            template: c.template,
+            coursesSummary: c.coursesSummary,
+            monthlyTotalLabel: c.monthlyTotalLabel,
           })),
         }),
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || 'Erro ao enviar contratos no WhatsApp.');
+      if (!resp.ok) throw new Error(data.error || 'Erro ao gerar e enviar contrato(s).');
+
+      if (Array.isArray(data.contracts) && data.contracts.length > 0) {
+        setStudentContracts((prev) => [...(data.contracts as StudentContract[]), ...prev]);
+      }
+
       setContractModalOpen(false);
+      const warnSuffix =
+        Array.isArray(data.warnings) && data.warnings.length > 0
+          ? ` (Avisos: ${data.warnings.join('; ')})`
+          : '';
       setFeedback({
         type: 'ok',
-        text: `${data.sentCount || readyContracts.length} contrato(s) PDF enviado(s) no WhatsApp do responsável!`,
+        text: `${data.contracts?.length || applicableContracts.length} contrato(s) digital(is) gerado(s) e enviado(s)!${warnSuffix}`,
       });
     } catch (err) {
       setFeedback({
@@ -1216,9 +1288,8 @@ export function StudentEnrollmentForm({
             return (
               <div key={pc.code} className="flex items-start gap-2">
                 <span
-                  className={`w-20 pt-1 text-[11px] font-bold shrink-0 truncate ${
-                    isSsa ? 'text-[#eb5b29]' : 'text-[#012d63]'
-                  }`}
+                  className={`w-20 pt-1 text-[11px] font-bold shrink-0 truncate ${isSsa ? 'text-[#eb5b29]' : 'text-[#012d63]'
+                    }`}
                   title={pc.short_name}
                 >
                   {pc.short_name}
@@ -1234,13 +1305,12 @@ export function StudentEnrollmentForm({
                         type="button"
                         disabled={!isEditing}
                         onClick={() => toggleSelection(opt)}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-colors ${
-                          selected
-                            ? isSsa
-                              ? 'bg-[#eb5b29] text-white border-[#eb5b29]'
-                              : 'bg-[#012d63] text-white border-[#012d63]'
-                            : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
-                        } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-colors ${selected
+                          ? isSsa
+                            ? 'bg-[#eb5b29] text-white border-[#eb5b29]'
+                            : 'bg-[#012d63] text-white border-[#012d63]'
+                          : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
+                          } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
                       >
                         {opt.label}
                       </button>
@@ -1530,6 +1600,79 @@ export function StudentEnrollmentForm({
           </section>
         )}
 
+      {/* Status dos Contratos Digitais (Assinatura Eletrônica) */}
+      {savedStudent && studentContracts.length > 0 && (
+        <section className="hp-card p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
+              Contratos Digitais ({studentContracts.length})
+            </h3>
+          </div>
+          <div className="space-y-2">
+            {studentContracts.map((ct) => {
+              const link = `${window.location.origin}/contrato/${ct.token}`;
+              const isSigned = ct.status === 'signed';
+              const isViewed = ct.status === 'viewed';
+              return (
+                <div
+                  key={ct.id}
+                  className="rounded-xl border border-[#d8e0ec] bg-[#f6f7f9] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-[#012d63] truncate">{ct.title}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          isSigned
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : isViewed
+                              ? 'bg-blue-100 text-blue-700'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {isSigned ? 'Assinado ✅' : isViewed ? 'Visualizado' : 'Aguardando'}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-[#5a6577] mt-0.5">
+                      {isSigned && ct.signed_at
+                        ? `Assinado em ${new Date(ct.signed_at).toLocaleString('pt-BR')} por ${ct.signer_name || 'Responsável'}`
+                        : `Enviado em ${new Date(ct.sent_at).toLocaleString('pt-BR')}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(link);
+                        setCopiedContractToken(ct.token);
+                        setTimeout(() => setCopiedContractToken(null), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#d0d9e6] bg-white hover:border-[#012d63] px-2.5 py-1 text-[11px] font-bold text-[#012d63] cursor-pointer"
+                    >
+                      {copiedContractToken === ct.token ? (
+                        <Check className="h-3 w-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      {copiedContractToken === ct.token ? 'Copiado' : 'Link'}
+                    </button>
+                    <a
+                      href={link}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#012d63] hover:bg-[#001f47] text-white px-2.5 py-1 text-[11px] font-bold"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      {isSigned ? 'PDF Assinado' : 'Abrir'}
+                    </a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Última Seção da Página: Linha 1 (Enviar Contrato + Emitir Cobrança à esquerda) | Linha 2 (Editar/Salvar centralizado) */}
       <div className="pt-4 border-t border-[#d8e0ec] space-y-4">
         {savedStudent && (
@@ -1695,7 +1838,7 @@ export function StudentEnrollmentForm({
         )}
       </AppModal>
 
-      {/* Modal de Confirmação: Enviar Contrato(s) PDF no WhatsApp do Responsável */}
+      {/* Modal de Confirmação: Enviar Contrato(s) Digital(is) — WhatsApp + E-mail (1 clique) */}
       <AppModal
         open={Boolean(contractModalOpen && savedStudent)}
         onClose={() => setContractModalOpen(false)}
@@ -1709,13 +1852,9 @@ export function StudentEnrollmentForm({
                   <FileText className="h-5 w-5" />
                 </span>
                 <div>
-                  <h3 className="text-base font-bold text-[#012d63]">Enviar Contrato(s) PDF</h3>
+                  <h3 className="text-base font-bold text-[#012d63]">Enviar Contrato Digital</h3>
                   <p className="text-xs text-[#5a6577]">
-                    Para:{' '}
-                    <strong>{savedStudent.guardian_name || savedStudent.full_name}</strong> (
-                    {formatPhoneMask(savedStudent.guardian_whatsapp || savedStudent.whatsapp || '') ||
-                      'sem WhatsApp'}
-                    )
+                    Para: <strong>{savedStudent.guardian_name || savedStudent.full_name}</strong>
                   </p>
                 </div>
               </div>
@@ -1728,6 +1867,44 @@ export function StudentEnrollmentForm({
               </button>
             </div>
 
+            {/* Seleção dos canais de envio */}
+            <div className="rounded-xl border border-[#d8e0ec] bg-[#f6f7f9] p-3 space-y-2">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#5a6577]">
+                Canais de Envio (1 clique)
+              </p>
+              <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                <span className="inline-flex items-center gap-2 font-semibold text-[#0f1f38]">
+                  <input
+                    type="checkbox"
+                    checked={sendViaWhatsApp}
+                    onChange={(e) => setSendViaWhatsApp(e.target.checked)}
+                    className="accent-emerald-600 rounded"
+                  />
+                  <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                  WhatsApp
+                </span>
+                <span className="text-[11px] text-[#5a6577]">
+                  {formatPhoneMask(savedStudent.guardian_whatsapp || savedStudent.whatsapp || '') ||
+                    'Sem WhatsApp'}
+                </span>
+              </label>
+              <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                <span className="inline-flex items-center gap-2 font-semibold text-[#0f1f38]">
+                  <input
+                    type="checkbox"
+                    checked={sendViaEmail}
+                    onChange={(e) => setSendViaEmail(e.target.checked)}
+                    className="accent-[#012d63] rounded"
+                  />
+                  <Mail className="h-3.5 w-3.5 text-[#012d63]" />
+                  E-mail
+                </span>
+                <span className="text-[11px] text-[#5a6577] truncate max-w-[180px]">
+                  {savedStudent.guardian_email || 'Sem e-mail'}
+                </span>
+              </label>
+            </div>
+
             {applicableContracts.length === 0 ? (
               <p className="text-xs text-[#5a6577] bg-[#f6f7f9] rounded-xl p-3">
                 Este aluno ainda não possui matérias ativas vinculadas para envio de contrato.
@@ -1737,21 +1914,16 @@ export function StudentEnrollmentForm({
                 {applicableContracts.map((c) => (
                   <div
                     key={c.key}
-                    className="rounded-xl border border-[#e5e9f0] bg-[#f6f7f9]/60 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                    className="rounded-xl border border-[#d8e0ec] bg-white px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-[#0f1f38] truncate">{c.title}</p>
                       <p className="text-[11px] text-[#5a6577] truncate">
-                        {c.fileName || 'PDF não anexado'}
+                        Mensalidade: <strong>{c.monthlyTotalLabel}</strong>
                       </p>
                     </div>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${c.storagePath
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : 'bg-amber-100 text-amber-800'
-                        }`}
-                    >
-                      {c.storagePath ? 'Pronto' : 'Sem PDF'}
+                    <span className="rounded-full bg-emerald-100 text-emerald-700 px-2 py-0.5 text-[10px] font-bold shrink-0">
+                      Digital Pronto
                     </span>
                   </div>
                 ))}
@@ -1769,17 +1941,19 @@ export function StudentEnrollmentForm({
               <button
                 type="button"
                 disabled={
-                  sendingContracts || applicableContracts.every((c) => !c.storagePath)
+                  sendingContracts ||
+                  applicableContracts.length === 0 ||
+                  (!sendViaEmail && !sendViaWhatsApp)
                 }
                 onClick={handleSendContracts}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] disabled:opacity-40 text-white px-4 py-2 text-xs font-bold cursor-pointer"
               >
                 {sendingContracts ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Send className="h-3.5 w-3.5" />
                 )}
-                Enviar no WhatsApp
+                Gerar e Enviar Contrato
               </button>
             </div>
           </div>

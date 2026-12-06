@@ -21,6 +21,7 @@ import { CalendarView } from './components/CalendarView';
 import { AttendanceView } from './components/AttendanceView';
 import { DashboardView } from './components/DashboardView';
 import { PublicReservationPage } from './components/PublicReservationPage';
+import { PublicContractPage } from './components/PublicContractPage';
 
 export interface AttendancePrefill {
   classId: string;
@@ -450,21 +451,31 @@ function AdmWorkspace() {
   );
 }
 
-function getPublicReservationRoute(): { isPublic: boolean; token: string | null } {
-  if (typeof window === 'undefined') return { isPublic: false, token: null };
+function getPublicRoute():
+  | { type: 'reservation'; token: string | null }
+  | { type: 'contract'; token: string }
+  | { type: 'none' } {
+  if (typeof window === 'undefined') return { type: 'none' };
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
-  if (path === '/reserva') return { isPublic: true, token: null };
+  if (path === '/reserva') return { type: 'reservation', token: null };
   if (path.startsWith('/reserva/')) {
     const token = decodeURIComponent(path.slice('/reserva/'.length).split('/')[0] || '');
-    return { isPublic: true, token: token || null };
+    return { type: 'reservation', token: token || null };
   }
-  return { isPublic: false, token: null };
+  if (path.startsWith('/contrato/')) {
+    const token = decodeURIComponent(path.slice('/contrato/'.length).split('/')[0] || '');
+    if (token) return { type: 'contract', token };
+  }
+  return { type: 'none' };
 }
 
 export function App() {
-  const publicRoute = getPublicReservationRoute();
-  if (publicRoute.isPublic) {
+  const publicRoute = getPublicRoute();
+  if (publicRoute.type === 'reservation') {
     return <PublicReservationPage token={publicRoute.token} />;
+  }
+  if (publicRoute.type === 'contract') {
+    return <PublicContractPage token={publicRoute.token} />;
   }
 
   return (

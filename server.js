@@ -1,7 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import nodemailer from 'nodemailer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -101,16 +103,146 @@ async function getSecretValue(key, envFallback) {
 }
 
 async function getSecretsStatus() {
-  const [openrouter, asaas, pagbank] = await Promise.all([
+  const [openrouter, asaas, pagbank, smtp] = await Promise.all([
     getSecretValue('openrouter_api_key', process.env.OPENROUTER_API_KEY),
     getSecretValue('asaas_api_key', process.env.ASAAS_API_KEY),
     getSecretValue('pagbank_token', process.env.PAGBANK_TOKEN),
+    getSecretValue('smtp_password', process.env.SMTP_PASSWORD),
   ]);
   return {
     openrouter_configured: Boolean(openrouter),
     asaas_configured: Boolean(asaas),
     pagbank_configured: Boolean(pagbank),
+    smtp_configured: Boolean(smtp),
   };
+}
+
+async function getSmtpConfig(override = {}) {
+  const cfgResp = await supabaseRest(
+    'adm',
+    'settings?id=eq.true&select=smtp_provider,smtp_host,smtp_port,smtp_secure,smtp_user,smtp_from_name'
+  );
+  const row = cfgResp.ok ? (await cfgResp.json())?.[0] : null;
+  const savedPass = await getSecretValue('smtp_password', process.env.SMTP_PASSWORD);
+
+  const host = String(override.smtp_host || row?.smtp_host || '').trim();
+  const port = Number(override.smtp_port || row?.smtp_port || 465);
+  const secure =
+    typeof override.smtp_secure === 'boolean'
+      ? override.smtp_secure
+      : typeof row?.smtp_secure === 'boolean'
+        ? row.smtp_secure
+        : port === 465;
+  const user = String(override.smtp_user || row?.smtp_user || '').trim();
+  const pass = String(override.smtp_password || savedPass || '').trim();
+  const fromName = String(override.smtp_from_name || row?.smtp_from_name || 'HP Academy').trim();
+
+  return { host, port, secure, user, pass, fromName };
+}
+
+async function sendSmtpEmail({ to, subject, text, html, override }) {
+  const cfg = await getSmtpConfig(override);
+  if (!cfg.host || !cfg.user || !cfg.pass) {
+    throw new Error(
+      'E-mail SMTP não configurado. Preencha servidor, e-mail e senha em Configurações > E-mail (SMTP).'
+    );
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    auth: { user: cfg.user, pass: cfg.pass },
+    connectionTimeout: 12000,
+    greetingTimeout: 12000,
+  });
+
+  await transporter.sendMail({
+    from: `"${cfg.fromName}" <${cfg.user}>`,
+    replyTo: cfg.user,
+    to,
+    subject,
+    text,
+    html,
+  });
+}
+
+function renderContractTemplate(template, vars) {
+  let out = String(template || '');
+  for (const [k, v] of Object.entries(vars)) {
+    const re = new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, 'gi');
+    out = out.replace(re, String(v ?? ''));
+  }
+  return out;
+}
+
+function getClientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function buildContractInviteHtml({ recipientName, studentName, contractTitle, signUrl }) {
+  return `
+    <div style="font-family: Arial, Helvetica, sans-serif; max-width: 600px; margin: 0 auto; color: #0f1f38; border: 1px solid #d0d9e6; border-radius: 14px; overflow: hidden;">
+      <div style="background: #012d63; padding: 22px 24px; color: #ffffff;">
+        <h2 style="margin: 0; font-size: 18px; letter-spacing: 0.4px;">HP ACADEMY — Contrato Digital</h2>
+        <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.85;">${contractTitle}</p>
+      </div>
+      <div style="padding: 24px; line-height: 1.6; font-size: 14px;">
+        <p style="margin-top: 0;">Olá <strong>${recipientName}</strong>,</p>
+        <p>O contrato educacional do(a) aluno(a) <strong>${studentName}</strong> já está preenchido e pronto para leitura e assinatura eletrônica.</p>
+        <p style="margin: 24px 0; text-align: center;">
+          <a href="${signUrl}" style="display: inline-block; background: #eb5b29; color: #ffffff; text-decoration: none; font-weight: bold; padding: 13px 26px; border-radius: 10px; font-size: 14px;">
+            Ler e Assinar Contrato
+          </a>
+        </p>
+        <p style="font-size: 12px; color: #5a6577;">Caso o botão não abra, copie e cole este link no seu navegador:<br/>
+          <a href="${signUrl}" style="color: #012d63; word-break: break-all;">${signUrl}</a>
+        </p>
+        <hr style="border: none; border-top: 1px solid #e5e9f0; margin: 20px 0;" />
+        <p style="font-size: 11px; color: #8a94a6; margin: 0;">
+          Em caso de dúvidas, basta responder diretamente a este e-mail. — Equipe HP Academy
+        </p>
+      </div>
+    </div>
+  `;
+}
+
+function buildContractSignedHtml({
+  recipientName,
+  studentName,
+  contractTitle,
+  signedAtBr,
+  signerCpf,
+  documentHash,
+  viewUrl,
+}) {
+  return `
+    <div style="font-family: Arial, Helvetica, sans-serif; max-width: 600px; margin: 0 auto; color: #0f1f38; border: 1px solid #d0d9e6; border-radius: 14px; overflow: hidden;">
+      <div style="background: #059669; padding: 20px 24px; color: #ffffff;">
+        <h2 style="margin: 0; font-size: 18px;">✅ Contrato Assinado com Sucesso</h2>
+        <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">${contractTitle}</p>
+      </div>
+      <div style="padding: 24px; line-height: 1.6; font-size: 14px;">
+        <p style="margin-top: 0;">Olá <strong>${recipientName}</strong>,</p>
+        <p>Confirmamos o recebimento da sua assinatura eletrônica no contrato do(a) aluno(a) <strong>${studentName}</strong>.</p>
+        <div style="background: #f6f7f9; border: 1px solid #d8e0ec; border-radius: 10px; padding: 14px; font-size: 12px; margin: 16px 0;">
+          <p style="margin: 0 0 6px;"><strong>Data/Hora:</strong> ${signedAtBr}</p>
+          <p style="margin: 0 0 6px;"><strong>CPF confirmado:</strong> ${signerCpf}</p>
+          <p style="margin: 0; word-break: break-all;"><strong>Código de Autenticidade (SHA-256):</strong> ${documentHash}</p>
+        </div>
+        <p style="margin: 20px 0; text-align: center;">
+          <a href="${viewUrl}" style="display: inline-block; background: #012d63; color: #ffffff; text-decoration: none; font-weight: bold; padding: 11px 22px; border-radius: 10px; font-size: 13px;">
+            Visualizar / Baixar PDF Assinado
+          </a>
+        </p>
+        <p style="font-size: 11px; color: #8a94a6; margin: 0;">Guarde este e-mail como comprovante. — Equipe HP Academy</p>
+      </div>
+    </div>
+  `;
 }
 
 async function resolveClientWhatsAppInstance() {
@@ -668,6 +800,121 @@ async function handleApi(req, res, pathname) {
   }
   if (pathname === '/api/public/reservation/submit' && req.method === 'POST') {
     return handlePublicReservationSubmit(req, res);
+  }
+
+  // Rotas públicas de Assinatura Eletrônica de Contrato (/contrato/:token)
+  if (pathname.startsWith('/api/public/contract/') && req.method === 'GET') {
+    const token = decodeURIComponent(pathname.slice('/api/public/contract/'.length).split('/')[0] || '');
+    if (!token) return sendJson(res, 400, { error: 'Token inválido.' });
+
+    const resp = await supabaseRest(
+      'adm',
+      `student_contracts?token=eq.${encodeURIComponent(token)}&select=*&limit=1`
+    );
+    const contract = resp.ok ? (await resp.json())?.[0] : null;
+    if (!contract) {
+      return sendJson(res, 404, { error: 'Contrato não encontrado ou link expirado.' });
+    }
+
+    // Marca como visualizado na primeira abertura
+    if (contract.status === 'pending') {
+      const nowIso = new Date().toISOString();
+      await supabaseRest('adm', `student_contracts?id=eq.${encodeURIComponent(contract.id)}`, {
+        method: 'PATCH',
+        body: { status: 'viewed', viewed_at: nowIso },
+      });
+      contract.status = 'viewed';
+      contract.viewed_at = nowIso;
+    }
+
+    return sendJson(res, 200, { contract });
+  }
+
+  if (pathname.startsWith('/api/public/contract/') && pathname.endsWith('/sign') && req.method === 'POST') {
+    const token = decodeURIComponent(
+      pathname.slice('/api/public/contract/'.length, -'/sign'.length).replace(/\/+$/, '')
+    );
+    if (!token) return sendJson(res, 400, { error: 'Token inválido.' });
+
+    const body = await readJsonBody(req);
+    const signerName = String(body.signerName || '').trim();
+    const signerCpfRaw = String(body.signerCpf || '').replace(/\D/g, '');
+    const accepted = Boolean(body.accepted);
+
+    if (!accepted || !signerName || signerCpfRaw.length !== 11) {
+      return sendJson(res, 400, {
+        error: 'Marque o aceite, informe seu nome completo e um CPF válido com 11 dígitos.',
+      });
+    }
+
+    const resp = await supabaseRest(
+      'adm',
+      `student_contracts?token=eq.${encodeURIComponent(token)}&select=*&limit=1`
+    );
+    const contract = resp.ok ? (await resp.json())?.[0] : null;
+    if (!contract) return sendJson(res, 404, { error: 'Contrato não encontrado.' });
+    if (contract.status === 'signed') {
+      return sendJson(res, 200, { ok: true, alreadySigned: true, contract });
+    }
+
+    const expectedCpf = String(contract.recipient_cpf || '').replace(/\D/g, '');
+    if (expectedCpf.length === 11 && expectedCpf !== signerCpfRaw) {
+      return sendJson(res, 400, {
+        error: 'O CPF informado não confere com o CPF do responsável cadastrado na matrícula.',
+      });
+    }
+
+    const signedAt = new Date().toISOString();
+    const signerIp = getClientIp(req);
+    const signerUserAgent = String(req.headers['user-agent'] || '').slice(0, 300);
+    const formattedCpf = `${signerCpfRaw.slice(0, 3)}.${signerCpfRaw.slice(3, 6)}.${signerCpfRaw.slice(6, 9)}-${signerCpfRaw.slice(9)}`;
+
+    const patchResp = await supabaseRest(
+      'adm',
+      `student_contracts?id=eq.${encodeURIComponent(contract.id)}`,
+      {
+        method: 'PATCH',
+        prefer: 'return=representation',
+        body: {
+          status: 'signed',
+          signed_at: signedAt,
+          signer_name: signerName,
+          signer_cpf: formattedCpf,
+          signer_ip: signerIp,
+          signer_user_agent: signerUserAgent,
+        },
+      }
+    );
+    const updated = patchResp.ok ? (await patchResp.json())?.[0] : null;
+
+    // Dispara cópia de confirmação por e-mail ao responsável (best-effort)
+    if (contract.recipient_email) {
+      try {
+        const origin = req.headers.origin || 'https://adm.hpacademy.com.br';
+        const viewUrl = `${origin}/contrato/${encodeURIComponent(contract.token)}`;
+        const signedAtBr = new Date(signedAt).toLocaleString('pt-BR', {
+          timeZone: 'America/Sao_Paulo',
+        });
+        await sendSmtpEmail({
+          to: contract.recipient_email,
+          subject: `✅ Comprovante de Assinatura — ${contract.title}`,
+          text: `Confirmamos sua assinatura eletrônica em ${contract.title} (${signedAtBr}). Hash: ${contract.document_hash}. Acesse: ${viewUrl}`,
+          html: buildContractSignedHtml({
+            recipientName: signerName,
+            studentName: contract.recipient_name || '',
+            contractTitle: contract.title,
+            signedAtBr,
+            signerCpf: formattedCpf,
+            documentHash: contract.document_hash,
+            viewUrl,
+          }),
+        });
+      } catch (mailErr) {
+        console.error('[Contract Signed Confirmation Email Error]', mailErr);
+      }
+    }
+
+    return sendJson(res, 200, { ok: true, contract: updated || { ...contract, status: 'signed', signed_at: signedAt } });
   }
 
   // Rotas autenticadas (JWT Supabase)
@@ -1337,8 +1584,183 @@ async function handleApi(req, res, pathname) {
     if (typeof body.pagbank_token === 'string' && body.pagbank_token.trim()) {
       await upsertSecret('pagbank_token', body.pagbank_token.trim(), user.id);
     }
+    if (typeof body.smtp_password === 'string' && body.smtp_password.trim()) {
+      await upsertSecret('smtp_password', body.smtp_password.trim(), user.id);
+    }
     const status = await getSecretsStatus();
     return sendJson(res, 200, { ok: true, ...status });
+  }
+
+  // Testar conexão SMTP (login fácil em Configurações)
+  if (pathname === '/api/settings/smtp-test' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const targetEmail = String(body.testTo || body.smtp_user || '').trim();
+    const cfg = await getSmtpConfig(body);
+    const to = targetEmail || cfg.user;
+    if (!to) {
+      return sendJson(res, 400, { error: 'Informe o e-mail (ex: secretaria@hpacademy.com.br) para testar.' });
+    }
+    await sendSmtpEmail({
+      to,
+      subject: '✅ Teste de Conexão — HP Academy ADM',
+      text: `Olá! O e-mail ${cfg.user} foi conectado com sucesso ao sistema HP Academy ADM e já está pronto para enviar contratos digitais.`,
+      html: `<div style="font-family: Arial, sans-serif; padding: 16px; color: #0f1f38;">
+        <h3 style="color: #012d63; margin-top: 0;">✅ E-mail conectado com sucesso!</h3>
+        <p>A conta <strong>${cfg.user}</strong> está configurada corretamente no <strong>HP Academy ADM</strong> e pronta para enviar contratos digitais aos responsáveis.</p>
+      </div>`,
+      override: body,
+    });
+    return sendJson(res, 200, {
+      ok: true,
+      message: `Conectado! Enviamos um e-mail de teste para ${to}.`,
+    });
+  }
+
+  // Gerar e enviar contrato(s) digital(is) com link de assinatura eletrônica (WhatsApp + E-mail)
+  if (pathname === '/api/contracts/create-and-send' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const {
+      studentId,
+      academicYear,
+      sendEmail = true,
+      sendWhatsApp = true,
+      items = [], // [{ scope, teacherId, title, template, coursesSummary, monthlyTotalLabel }]
+    } = body;
+
+    if (!studentId || !Array.isArray(items) || items.length === 0) {
+      return sendJson(res, 400, { error: 'Informe o aluno e ao menos um contrato para gerar.' });
+    }
+
+    const stuResp = await supabaseRest(
+      'adm',
+      `students?id=eq.${encodeURIComponent(studentId)}&select=*&limit=1`
+    );
+    const student = stuResp.ok ? (await stuResp.json())?.[0] : null;
+    if (!student) return sendJson(res, 404, { error: 'Aluno não encontrado.' });
+
+    const recipientName = student.guardian_name || student.full_name;
+    const recipientEmail = (student.guardian_email || '').trim();
+    const recipientPhone = normalizeBrPhone(student.guardian_whatsapp || student.whatsapp || '');
+    const recipientCpf = student.guardian_cpf || '';
+
+    const origin = req.headers.origin || 'https://adm.hpacademy.com.br';
+    const todayBr = new Date().toLocaleDateString('pt-BR');
+
+    const createdContracts = [];
+    const warnings = [];
+    const instanceName = sendWhatsApp ? await resolveClientWhatsAppInstance() : '';
+
+    for (const item of items) {
+      const token = crypto.randomBytes(18).toString('hex');
+      const renderedBody = renderContractTemplate(item.template, {
+        nome_aluno: student.full_name,
+        matricula: student.registration_number,
+        nome_responsavel: recipientName,
+        cpf_responsavel: recipientCpf || 'Não informado',
+        email_responsavel: recipientEmail || 'Não informado',
+        whatsapp_responsavel: student.guardian_whatsapp || student.whatsapp || 'Não informado',
+        cursos_turmas: item.coursesSummary || 'Conforme matrícula',
+        valor_mensal: item.monthlyTotalLabel || 'Conforme plano contratado',
+        dia_vencimento: String(student.due_day || 10),
+        ano_letivo: String(academicYear || new Date().getFullYear()),
+        data_hoje: todayBr,
+        professor: item.teacherName || 'HP Academy',
+      });
+
+      const documentHash = crypto.createHash('sha256').update(renderedBody, 'utf8').digest('hex');
+      const signUrl = `${origin}/contrato/${token}`;
+
+      const channels = { email: false, whatsapp: false };
+
+      if (sendEmail) {
+        if (!recipientEmail) {
+          warnings.push(`${item.title}: responsável sem e-mail cadastrado`);
+        } else {
+          try {
+            await sendSmtpEmail({
+              to: recipientEmail,
+              subject: `Contrato Digital HP Academy — ${student.full_name} (${item.title})`,
+              text: `Olá ${recipientName}! Segue o link para leitura e assinatura eletrônica do contrato (${item.title}) de ${student.full_name}: ${signUrl}`,
+              html: buildContractInviteHtml({
+                recipientName,
+                studentName: student.full_name,
+                contractTitle: item.title,
+                signUrl,
+              }),
+            });
+            channels.email = true;
+          } catch (mailErr) {
+            warnings.push(
+              `${item.title} (E-mail): ${mailErr instanceof Error ? mailErr.message : 'erro SMTP'}`
+            );
+          }
+        }
+      }
+
+      if (sendWhatsApp) {
+        if (recipientPhone.length < 12) {
+          warnings.push(`${item.title}: responsável sem WhatsApp válido`);
+        } else if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY || !instanceName) {
+          warnings.push(`${item.title} (WhatsApp): Evolution API não configurada`);
+        } else {
+          const waText = [
+            `Olá *${recipientName}*! Tudo bem?`,
+            '',
+            `Segue o link do contrato digital (*${item.title}*) do(a) aluno(a) *${student.full_name}* para leitura e assinatura eletrônica:`,
+            '',
+            `📄 ${signUrl}`,
+            '',
+            'Basta abrir o link, conferir os dados e clicar em *Aceitar e Assinar*. — *Equipe HP Academy*',
+          ].join('\n');
+
+          const evoResp = await fetch(
+            `${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`,
+            {
+              method: 'POST',
+              headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ number: recipientPhone, text: waText }),
+            }
+          );
+          if (evoResp.ok) {
+            channels.whatsapp = true;
+          } else {
+            warnings.push(`${item.title} (WhatsApp): falha no envio`);
+          }
+        }
+      }
+
+      const insResp = await supabaseRest('adm', 'student_contracts', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: [
+          {
+            token,
+            student_id: student.id,
+            academic_year: Number(academicYear) || new Date().getFullYear(),
+            scope: item.scope || 'SSA',
+            teacher_id: item.teacherId || null,
+            title: item.title,
+            rendered_body: renderedBody,
+            document_hash: documentHash,
+            status: 'pending',
+            sent_channels: channels,
+            recipient_name: recipientName,
+            recipient_email: recipientEmail || null,
+            recipient_phone: recipientPhone || null,
+            recipient_cpf: recipientCpf || null,
+            created_by: user.id,
+          },
+        ],
+      });
+      const created = insResp.ok ? (await insResp.json())?.[0] : null;
+      if (created) createdContracts.push({ ...created, signUrl });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      contracts: createdContracts,
+      warnings,
+    });
   }
 
   if (pathname === '/api/feedback/send' && req.method === 'POST') {
