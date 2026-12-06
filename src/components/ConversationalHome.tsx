@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import {
   ArrowUp,
   Check,
@@ -40,6 +47,119 @@ interface ConversationalHomeProps {
   conversationKey: number;
   onSendMessage: (text: string, attachment?: { name: string; dataUrl: string }) => void;
   onResolveActionCard: (messageId: string, card: AiActionCard, approved: boolean) => Promise<void>;
+}
+
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const regex = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      parts.push(
+        <strong key={keyIdx++} className="font-bold text-[#012d63]">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      parts.push(
+        <code
+          key={keyIdx++}
+          className="rounded bg-[#f0f4f9] px-1.5 py-0.5 text-[12px] font-mono text-[#012d63]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      parts.push(
+        <em key={keyIdx++} className="italic">
+          {token.slice(1, -1)}
+        </em>
+      );
+    }
+    lastIndex = regex.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function renderAssistantMarkdown(content: string): ReactNode {
+  const lines = String(content || '').replace(/\r\n/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let listItems: { ordered: boolean; items: ReactNode[] } | null = null;
+  let blockKey = 0;
+
+  const flushList = () => {
+    if (!listItems) return;
+    if (listItems.ordered) {
+      blocks.push(
+        <ol key={blockKey++} className="list-decimal pl-5 space-y-1">
+          {listItems.items.map((item, idx) => (
+            <li key={idx}>{item}</li>
+          ))}
+        </ol>
+      );
+    } else {
+      blocks.push(
+        <ul key={blockKey++} className="list-disc pl-5 space-y-1">
+          {listItems.items.map((item, idx) => (
+            <li key={idx}>{item}</li>
+          ))}
+        </ul>
+      );
+    }
+    listItems = null;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushList();
+      continue;
+    }
+
+    const bulletMatch = /^[-*•]\s+(.*)$/.exec(trimmed);
+    if (bulletMatch) {
+      if (listItems && listItems.ordered) flushList();
+      if (!listItems) listItems = { ordered: false, items: [] };
+      listItems.items.push(renderInlineMarkdown(bulletMatch[1]));
+      continue;
+    }
+
+    const orderedMatch = /^\d+[.)]\s+(.*)$/.exec(trimmed);
+    if (orderedMatch) {
+      if (listItems && !listItems.ordered) flushList();
+      if (!listItems) listItems = { ordered: true, items: [] };
+      listItems.items.push(renderInlineMarkdown(orderedMatch[1]));
+      continue;
+    }
+
+    flushList();
+
+    const headingMatch = /^#{1,3}\s+(.*)$/.exec(trimmed);
+    if (headingMatch) {
+      blocks.push(
+        <p key={blockKey++} className="font-bold text-[#012d63]">
+          {renderInlineMarkdown(headingMatch[1])}
+        </p>
+      );
+      continue;
+    }
+
+    blocks.push(<p key={blockKey++}>{renderInlineMarkdown(trimmed)}</p>);
+  }
+
+  flushList();
+  return <div className="space-y-1.5">{blocks}</div>;
 }
 
 export function ConversationalHome({
@@ -211,9 +331,9 @@ export function ConversationalHome({
               }`}
             >
               <div
-                className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                   m.role === 'user'
-                    ? 'bg-[#012d63] text-white rounded-br-sm'
+                    ? 'bg-[#012d63] text-white rounded-br-sm whitespace-pre-wrap'
                     : 'bg-white border border-[#e5e9f0] text-[#0f1f38] rounded-bl-sm shadow-2xs'
                 }`}
               >
@@ -223,7 +343,11 @@ export function ConversationalHome({
                     {m.attachmentName}
                   </div>
                 )}
-                <div>{m.content}</div>
+                {m.role === 'assistant' ? (
+                  renderAssistantMarkdown(m.content)
+                ) : (
+                  <div>{m.content}</div>
+                )}
               </div>
 
               {m.actionCard && (
