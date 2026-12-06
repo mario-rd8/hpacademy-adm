@@ -37,9 +37,12 @@ export function StudentsView({
   const [copiedFixedLink, setCopiedFixedLink] = useState(false);
 
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'pending' | 'all'>(
-    'active'
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    'active' | 'inactive' | 'pending' | 'unsigned_contract' | 'all'
+  >('active');
+  const [contractStatusByStudent, setContractStatusByStudent] = useState<
+    Record<string, 'signed' | 'pending' | 'none'>
+  >({});
 
   function getStudentPendencies(s: Student): string[] {
     const missing: string[] = [];
@@ -58,7 +61,8 @@ export function StudentsView({
 
   async function loadLists() {
     setLoading(true);
-    const [stuRes, resvRes, stagesRes] = await Promise.all([
+    const currentYear = new Date().getFullYear();
+    const [stuRes, resvRes, stagesRes, ctrRes] = await Promise.all([
       admDb().from('students').select('*').order('full_name'),
       admDb()
         .from('reservations')
@@ -66,10 +70,28 @@ export function StudentsView({
         .eq('status', 'reserva_pendente')
         .order('submitted_at', { ascending: false }),
       crmDb().from('stages').select('id, slug, name'),
+      admDb()
+        .from('student_contracts')
+        .select('student_id, status')
+        .eq('academic_year', currentYear)
+        .neq('status', 'cancelled'),
     ]);
 
     setStudents((stuRes.data ?? []) as Student[]);
     setReservations((resvRes.data ?? []) as Reservation[]);
+
+    const byStudent = new Map<string, string[]>();
+    for (const row of (ctrRes.data ?? []) as Array<{ student_id: string; status: string }>) {
+      const arr = byStudent.get(row.student_id) || [];
+      arr.push(row.status);
+      byStudent.set(row.student_id, arr);
+    }
+    const statusMap: Record<string, 'signed' | 'pending' | 'none'> = {};
+    for (const [sid, statuses] of byStudent.entries()) {
+      const allSigned = statuses.length > 0 && statuses.every((st) => st === 'signed');
+      statusMap[sid] = allSigned ? 'signed' : 'pending';
+    }
+    setContractStatusByStudent(statusMap);
 
     // Filtra estritamente apenas a coluna "Ganho" do Kanban do CRM
     const wonStageIds = (stagesRes.data ?? [])
@@ -144,6 +166,10 @@ export function StudentsView({
     if (statusFilter === 'inactive' && s.active) return false;
     if (statusFilter === 'pending' && (!s.active || getStudentPendencies(s).length === 0)) {
       return false;
+    }
+    if (statusFilter === 'unsigned_contract') {
+      const cst = contractStatusByStudent[s.id] || 'none';
+      if (!s.active || cst === 'signed') return false;
     }
     if (!q) return true;
     return (
@@ -249,11 +275,14 @@ export function StudentsView({
           <select
             value={statusFilter}
             onChange={(e) =>
-              setStatusFilter(e.target.value as 'active' | 'inactive' | 'pending' | 'all')
+              setStatusFilter(
+                e.target.value as 'active' | 'inactive' | 'pending' | 'unsigned_contract' | 'all'
+              )
             }
             className="rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] px-3 py-2 text-xs font-bold text-[#012d63]"
           >
             <option value="active">Ativos</option>
+            <option value="unsigned_contract">Sem contrato assinado</option>
             <option value="pending">Pendências</option>
             <option value="inactive">Inativos</option>
             <option value="all">Todos</option>
@@ -291,6 +320,7 @@ export function StudentsView({
           <div className="space-y-2 pb-10">
             {filteredStudents.map((s) => {
               const pendencies = getStudentPendencies(s);
+              const contractStatus = contractStatusByStudent[s.id] || 'none';
               return (
                 <button
                   key={s.id}
@@ -306,6 +336,23 @@ export function StudentsView({
                       <span className="rounded-md bg-[#f6f7f9] border border-[#e5e9f0] px-1.5 py-0.5 text-[10px] font-bold text-[#5a6577]">
                         #{s.registration_number}
                       </span>
+                      {s.active && (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold border ${
+                            contractStatus === 'signed'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                              : contractStatus === 'pending'
+                                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                : 'bg-slate-100 border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {contractStatus === 'signed'
+                            ? 'Contrato ✅'
+                            : contractStatus === 'pending'
+                              ? 'Contrato Pendente'
+                              : 'Sem Contrato'}
+                        </span>
+                      )}
                       {pendencies.length > 0 && (
                         <span
                           title={`Campos pendentes: ${pendencies.join(', ')}`}

@@ -273,7 +273,7 @@ async function buildDatabaseContextSnapshot() {
   const year = new Date().getFullYear();
   const today = new Date().toISOString().slice(0, 10);
 
-  const [stuRes, teaRes, subRes, enrRes, instRes, evRes] = await Promise.all([
+  const [stuRes, teaRes, subRes, enrRes, instRes, evRes, ctrRes] = await Promise.all([
     supabaseRest(
       'adm',
       'students?select=id,registration_number,full_name,whatsapp,guardian_name,guardian_whatsapp,active,received_handout,pedagogical_level&order=full_name&limit=300'
@@ -292,14 +292,44 @@ async function buildDatabaseContextSnapshot() {
       'adm',
       `calendar_events?select=id,title,student_id,teacher_id,event_date,start_time,end_time,status&event_date=gte.${today}&status=eq.scheduled&order=event_date&limit=80`
     ),
+    supabaseRest(
+      'adm',
+      `student_contracts?select=id,student_id,title,scope,status,sent_at,viewed_at,signed_at,signer_name&academic_year=eq.${year}&status=neq.cancelled&order=created_at.desc&limit=600`
+    ),
   ]);
 
-  const students = stuRes.ok ? await stuRes.json() : [];
+  const rawStudents = stuRes.ok ? await stuRes.json() : [];
   const teachers = teaRes.ok ? await teaRes.json() : [];
   const subjects = subRes.ok ? await subRes.json() : [];
   const enrollments = enrRes.ok ? await enrRes.json() : [];
   const pendingInstallments = instRes.ok ? await instRes.json() : [];
   const upcomingEvents = evRes.ok ? await evRes.json() : [];
+  const studentContracts = ctrRes.ok ? await ctrRes.json() : [];
+
+  const contractsByStudent = new Map();
+  for (const c of studentContracts) {
+    const arr = contractsByStudent.get(c.student_id) || [];
+    arr.push(c);
+    contractsByStudent.set(c.student_id, arr);
+  }
+
+  const students = rawStudents.map((s) => {
+    const list = contractsByStudent.get(s.id) || [];
+    const signedCount = list.filter((c) => c.status === 'signed').length;
+    const pendingCount = list.filter((c) => c.status === 'pending' || c.status === 'viewed').length;
+    const contract_status =
+      list.length === 0
+        ? 'none'
+        : pendingCount === 0 && signedCount > 0
+          ? 'signed'
+          : 'pending';
+    return {
+      ...s,
+      contract_status,
+      contracts_signed_count: signedCount,
+      contracts_pending_count: pendingCount,
+    };
+  });
 
   return {
     today,
@@ -310,6 +340,7 @@ async function buildDatabaseContextSnapshot() {
     enrollments,
     pendingInstallments,
     upcomingEvents,
+    studentContracts,
   };
 }
 
@@ -334,6 +365,7 @@ async function runOpenRouterAssistant({
 
   const systemPrompt = `Você é o Assistente Administrativo e Financeiro do HP Academy (módulo ADM).
 Responda SEMPRE em português do Brasil, de forma objetiva, clara e baseada EXCLUSIVAMENTE nos dados reais fornecidos em CONTEXTO_BD.
+Sobre contratos digitais: cada aluno em CONTEXTO_BD.students possui contract_status ("none" = nenhum contrato enviado, "pending" = enviado/visualizado mas ainda não assinado, "signed" = todos os contratos enviados estão assinados), além dos detalhes em CONTEXTO_BD.studentContracts. Quando perguntarem quem ainda não tem contrato assinado, liste os alunos ativos com contract_status "none" ou "pending" diferenciando claramente quem ainda não recebeu de quem já recebeu e aguarda assinatura.
 ${customAgentRules ? `\nREGRAS PERSONALIZADAS DO HP ACADEMY (SIGA RIGOROSAMENTE):\n${customAgentRules}\n` : ''}
 REGRAS DE SEGURANÇA INEGOCIÁVEIS:
 1. PROIBIDO deletar registros (DELETE), executar ações em massa ou alterar regras financeiras/combos. Se pedirem isso, recuse educadamente explicando a restrição de segurança.
@@ -1698,7 +1730,25 @@ async function handleApi(req, res, pathname) {
         ? items[0].title
         : `${items.length} Contratos (${envelopeTitles.join(' · ')})`;
 
-    // 1. PRIMEIRO grava cada contrato individualmente no banco (com seu próprio token, texto congelado e Hash SHA-256),
+    // 1. PRIMEIRO cancela contratos anteriores ainda não assinados (pending/viewed) do mesmo aluno/ano/escopo
+    // para evitar links duplicados ou antigos ativos (preservando intactos os já assinados).
+    const targetYear = Number(academicYear) || new Date().getFullYear();
+    for (const item of items) {
+      const scopeVal = item.scope || 'SSA';
+      const teacherFilter = item.teacherId
+        ? `&teacher_id=eq.${encodeURIComponent(item.teacherId)}`
+        : '&teacher_id=is.null';
+      await supabaseRest(
+        'adm',
+        `student_contracts?student_id=eq.${encodeURIComponent(student.id)}&academic_year=eq.${targetYear}&scope=eq.${encodeURIComponent(scopeVal)}${teacherFilter}&status=in.(pending,viewed)`,
+        {
+          method: 'PATCH',
+          body: { status: 'cancelled' },
+        }
+      );
+    }
+
+    // 2. Grava cada contrato individualmente no banco (com seu próprio token, texto congelado e Hash SHA-256),
     // todos ligados pelo mesmo envelope_token. Nunca envia link sem antes confirmar a gravação!
     const rowsToInsert = items.map((item) => {
       const individualToken = crypto.randomBytes(18).toString('hex');

@@ -56,6 +56,7 @@ const EMPTY_TEACHER: Omit<Teacher, 'id' | 'created_at' | 'updated_at'> = {
   ssa_payout_per_student: 100,
   contract_path: null,
   contract_name: null,
+  contract_template: '',
   active: true,
   notes: '',
 };
@@ -141,6 +142,7 @@ export function TeachersView() {
       ssa_payout_per_student: Number(t.ssa_payout_per_student ?? 100),
       contract_path: t.contract_path || null,
       contract_name: t.contract_name || null,
+      contract_template: t.contract_template || '',
       active: t.active,
       notes: t.notes || '',
     });

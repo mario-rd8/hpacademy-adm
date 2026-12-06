@@ -693,7 +693,15 @@ export function StudentEnrollmentForm({
         );
       }
 
-      setStudentContracts((prev) => [...(data.contracts as StudentContract[]), ...prev]);
+      // Recarrega os contratos ativos do banco (refletindo o cancelamento automático dos links antigos não assinados)
+      const { data: freshContracts } = await admDb()
+        .from('student_contracts')
+        .select('*')
+        .eq('student_id', savedStudent.id)
+        .eq('academic_year', academicYear)
+        .neq('status', 'cancelled')
+        .order('created_at', { ascending: false });
+      setStudentContracts((freshContracts ?? data.contracts) as StudentContract[]);
 
       setContractModalOpen(false);
       const timeNow = new Date().toLocaleTimeString('pt-BR', {
@@ -1123,6 +1131,12 @@ export function StudentEnrollmentForm({
     });
 
   const evalCount = EVAL_CODES.filter((c) => evaluations[c]).length;
+  const contractOverallStatus: 'signed' | 'pending' | 'none' =
+    studentContracts.length === 0
+      ? 'none'
+      : studentContracts.every((c) => c.status === 'signed')
+        ? 'signed'
+        : 'pending';
   const inputClass =
     'w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] disabled:bg-[#f6f7f9]/70 disabled:text-[#0f1f38] px-3 py-2 text-xs sm:text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none transition-colors';
 
@@ -1146,9 +1160,26 @@ export function StudentEnrollmentForm({
             Voltar
           </button>
           {savedStudent && (
-            <span className="rounded-lg bg-[#012d63]/8 px-2.5 py-0.5 text-[11px] font-bold text-[#012d63]">
-              Matrícula #{savedStudent.registration_number}
-            </span>
+            <>
+              <span className="rounded-lg bg-[#012d63]/8 px-2.5 py-0.5 text-[11px] font-bold text-[#012d63]">
+                Matrícula #{savedStudent.registration_number}
+              </span>
+              <span
+                className={`rounded-lg px-2.5 py-0.5 text-[11px] font-bold border ${
+                  contractOverallStatus === 'signed'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : contractOverallStatus === 'pending'
+                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                }`}
+              >
+                {contractOverallStatus === 'signed'
+                  ? 'Contrato Assinado ✅'
+                  : contractOverallStatus === 'pending'
+                    ? 'Contrato Aguardando'
+                    : 'Sem Contrato'}
+              </span>
+            </>
           )}
         </div>
 
@@ -1740,14 +1771,35 @@ export function StudentEnrollmentForm({
           </section>
         )}
 
-      {/* Status dos Contratos Digitais (Assinatura Eletrônica) */}
-      {savedStudent && studentContracts.length > 0 && (
+      {/* Status dos Contratos Digitais (Assinatura Eletrônica) — sempre visível na ficha do aluno salvo */}
+      {savedStudent && (
         <section className="hp-card p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
               Contratos Digitais ({studentContracts.length})
             </h3>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                contractOverallStatus === 'signed'
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : contractOverallStatus === 'pending'
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              {contractOverallStatus === 'signed'
+                ? 'Assinado ✅'
+                : contractOverallStatus === 'pending'
+                  ? 'Aguardando assinatura'
+                  : 'Não enviado'}
+            </span>
           </div>
+          {studentContracts.length === 0 ? (
+            <p className="text-xs text-[#5a6577]">
+              Nenhum contrato digital enviado para este aluno em {academicYear}. Clique em{' '}
+              <strong className="text-[#012d63]">Enviar Contrato</strong> abaixo para gerar e enviar o link de assinatura eletrônica.
+            </p>
+          ) : (
           <div className="space-y-2">
             {studentContracts.map((ct) => {
               const envelopeLink = `${window.location.origin}/contrato/${ct.envelope_token || ct.token}`;
@@ -1811,6 +1863,7 @@ export function StudentEnrollmentForm({
               );
             })}
           </div>
+          )}
         </section>
       )}
 
