@@ -41,7 +41,8 @@ ALTER TABLE adm.teachers
 -- 3. Tabela de Contratos Digitais e Assinaturas Eletrônicas (adm.student_contracts)
 CREATE TABLE IF NOT EXISTS adm.student_contracts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  token TEXT UNIQUE NOT NULL,
+  token TEXT UNIQUE NOT NULL,                        -- token individual (para PDF/acesso por contrato)
+  envelope_token TEXT,                               -- token único do pacote (1 link para assinar todos)
   student_id UUID NOT NULL REFERENCES adm.students(id) ON DELETE CASCADE,
   academic_year SMALLINT NOT NULL DEFAULT EXTRACT(YEAR FROM CURRENT_DATE)::SMALLINT,
   scope TEXT NOT NULL DEFAULT 'SSA',                 -- 'SSA' ou código do curso/ENEM
@@ -72,6 +73,8 @@ CREATE INDEX IF NOT EXISTS idx_adm_student_contracts_student
   ON adm.student_contracts(student_id, academic_year, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_adm_student_contracts_token
   ON adm.student_contracts(token);
+CREATE INDEX IF NOT EXISTS idx_adm_student_contracts_envelope
+  ON adm.student_contracts(envelope_token) WHERE envelope_token IS NOT NULL;
 
 DROP TRIGGER IF EXISTS trg_adm_student_contracts_updated_at ON adm.student_contracts;
 CREATE TRIGGER trg_adm_student_contracts_updated_at

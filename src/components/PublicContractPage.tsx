@@ -17,7 +17,8 @@ interface PublicContractPageProps {
 export function PublicContractPage({ token }: PublicContractPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [contract, setContract] = useState<StudentContract | null>(null);
+  const [contracts, setContracts] = useState<StudentContract[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const [signerName, setSignerName] = useState('');
   const [signerCpf, setSignerCpf] = useState('');
@@ -33,14 +34,20 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
       try {
         const resp = await fetch(`/api/public/contract/${encodeURIComponent(token)}`);
         const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.contract) {
+        const list: StudentContract[] = Array.isArray(data.contracts)
+          ? data.contracts
+          : data.contract
+            ? [data.contract]
+            : [];
+        if (!resp.ok || list.length === 0) {
           throw new Error(data.error || 'Contrato não encontrado ou link inválido.');
         }
         if (!active) return;
-        const c = data.contract as StudentContract;
-        setContract(c);
-        setSignerName(c.signer_name || c.recipient_name || '');
-        if (c.signer_cpf) setSignerCpf(formatCpfMask(c.signer_cpf));
+        setContracts(list);
+        setActiveIndex(0);
+        const first = list[0];
+        setSignerName(first.signer_name || first.recipient_name || '');
+        if (first.signer_cpf) setSignerCpf(formatCpfMask(first.signer_cpf));
       } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : 'Não foi possível carregar o contrato.');
@@ -57,7 +64,7 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
 
   async function handleSign(e: FormEvent) {
     e.preventDefault();
-    if (!contract) return;
+    if (contracts.length === 0) return;
     setSignError(null);
     setSigning(true);
     try {
@@ -74,8 +81,10 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
       if (!resp.ok) {
         throw new Error(data.error || 'Não foi possível registrar sua assinatura.');
       }
-      if (data.contract) {
-        setContract(data.contract as StudentContract);
+      if (Array.isArray(data.contracts) && data.contracts.length > 0) {
+        setContracts(data.contracts as StudentContract[]);
+      } else if (data.contract) {
+        setContracts([data.contract as StudentContract]);
       }
     } catch (err) {
       setSignError(err instanceof Error ? err.message : 'Erro ao assinar contrato.');
@@ -84,14 +93,14 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
     }
   }
 
-  function handlePrintSignedPdf() {
-    if (!contract) return;
+  function handlePrintSignedPdf(target: StudentContract) {
     const prev = document.title;
-    const safeTitle = `${contract.academic_year}_Contrato_${(contract.recipient_name || 'Aluno')
+    const safeName = `${target.academic_year}_${target.title}_${target.recipient_name || 'Aluno'}`
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-zA-Z0-9]+/g, '_')}`;
-    document.title = safeTitle;
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    document.title = safeName;
     const restore = () => {
       document.title = prev;
       window.removeEventListener('afterprint', restore);
@@ -112,7 +121,7 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
     );
   }
 
-  if (error || !contract) {
+  if (error || contracts.length === 0) {
     return (
       <div className="min-h-dvh bg-[#f6f7f9] flex items-center justify-center p-6">
         <div className="max-w-md w-full hp-card p-6 text-center space-y-3">
@@ -124,17 +133,54 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
     );
   }
 
-  const isSigned = contract.status === 'signed';
-  const signedAtBr = contract.signed_at
-    ? new Date(contract.signed_at).toLocaleString('pt-BR')
+  const allSigned = contracts.every((c) => c.status === 'signed');
+  const activeContract = contracts[activeIndex] || contracts[0];
+  const isSigned = activeContract.status === 'signed';
+  const signedAtBr = activeContract.signed_at
+    ? new Date(activeContract.signed_at).toLocaleString('pt-BR')
     : '';
 
   return (
     <div className="min-h-dvh bg-[#f6f7f9] py-6 px-4 sm:px-6">
-      <div className="max-w-3xl mx-auto space-y-5">
-        {/* Área imprimível em A4 */}
+      <div className="max-w-3xl mx-auto space-y-4">
+        {/* Barra de abas quando há 2+ contratos no Envelope Único */}
+        {contracts.length > 1 && (
+          <div className="hp-card p-3 space-y-2 print:hidden">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-[#012d63] uppercase tracking-wider text-[11px]">
+                Pacote de Contratos ({contracts.length} documentos)
+              </span>
+              <span className="text-[11px] text-[#5a6577]">
+                Leia cada aba e assine todos de uma vez abaixo
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {contracts.map((c, idx) => {
+                const selected = idx === activeIndex;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setActiveIndex(idx)}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                      selected
+                        ? 'bg-[#012d63] text-white border-[#012d63]'
+                        : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
+                    }`}
+                  >
+                    <span>
+                      {idx + 1}. {c.title}
+                    </span>
+                    {c.status === 'signed' && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Área imprimível em A4 (contrato selecionado) */}
         <div className="hp-card overflow-hidden student-print-sheet">
-          {/* Cabeçalho oficial */}
           <header className="px-6 py-5 bg-[#012d63] text-white flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="bg-white rounded-xl px-2.5 py-1.5">
@@ -146,10 +192,11 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
               </div>
               <div>
                 <h1 className="text-sm sm:text-base font-extrabold uppercase tracking-wide">
-                  {contract.title}
+                  {activeContract.title}
                 </h1>
                 <p className="text-[11px] text-white/80">
-                  Ano Letivo {contract.academic_year} • Assinatura Eletrônica HP Academy
+                  Ano Letivo {activeContract.academic_year} • Assinatura Eletrônica HP Academy
+                  {contracts.length > 1 ? ` • Documento ${activeIndex + 1} de ${contracts.length}` : ''}
                 </p>
               </div>
             </div>
@@ -175,11 +222,11 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
           {/* Corpo congelado do contrato */}
           <div className="p-6 sm:p-8 bg-white">
             <div className="whitespace-pre-wrap text-xs sm:text-sm text-[#0f1f38] leading-relaxed font-normal">
-              {contract.rendered_body}
+              {activeContract.rendered_body}
             </div>
           </div>
 
-          {/* Certificado de Assinatura Eletrônica (exibido quando assinado) */}
+          {/* Certificado Individual de Assinatura Eletrônica */}
           {isSigned && (
             <div className="mx-6 mb-6 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
               <div className="flex items-center gap-2 text-xs font-extrabold uppercase text-emerald-800">
@@ -188,32 +235,36 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-[#0f1f38]">
                 <p>
-                  <strong>Assinado por:</strong> {contract.signer_name}
+                  <strong>Assinado por:</strong> {activeContract.signer_name}
                 </p>
                 <p>
-                  <strong>CPF confirmado:</strong> {contract.signer_cpf}
+                  <strong>CPF confirmado:</strong> {activeContract.signer_cpf}
                 </p>
                 <p>
                   <strong>Data e hora:</strong> {signedAtBr}
                 </p>
                 <p>
-                  <strong>Endereço IP:</strong> {contract.signer_ip || 'Registrado'}
+                  <strong>Endereço IP:</strong> {activeContract.signer_ip || 'Registrado'}
                 </p>
                 <p className="sm:col-span-2 break-all text-[10px] text-[#5a6577]">
-                  <strong>Hash SHA-256 do documento:</strong> {contract.document_hash}
+                  <strong>Hash SHA-256 individual:</strong> {activeContract.document_hash}
                 </p>
               </div>
             </div>
           )}
         </div>
 
-        {/* Botão de Download PDF quando já assinado */}
-        {isSigned ? (
+        {/* Rodapé: Download PDF (se assinado) ou Formulário Único de Aceite */}
+        {allSigned ? (
           <div className="hp-card p-5 flex flex-col sm:flex-row items-center justify-between gap-3 print:hidden">
             <div className="flex items-center gap-2.5 text-emerald-700">
               <FileCheck2 className="h-5 w-5 shrink-0" />
               <div className="text-xs">
-                <p className="font-bold">Contrato assinado e arquivado com sucesso!</p>
+                <p className="font-bold">
+                  {contracts.length > 1
+                    ? `Todos os ${contracts.length} contratos foram assinados com sucesso!`
+                    : 'Contrato assinado e arquivado com sucesso!'}
+                </p>
                 <p className="text-[#5a6577]">
                   Uma cópia de confirmação foi enviada para o e-mail cadastrado.
                 </p>
@@ -221,17 +272,27 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
             </div>
             <button
               type="button"
-              onClick={handlePrintSignedPdf}
+              onClick={() => handlePrintSignedPdf(activeContract)}
               className="inline-flex items-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-4 py-2.5 text-xs font-bold cursor-pointer shrink-0"
             >
               <Printer className="h-4 w-4" />
-              Baixar / Imprimir PDF Assinado
+              Baixar / Imprimir PDF{contracts.length > 1 ? ` (${activeIndex + 1}/${contracts.length})` : ''}
             </button>
           </div>
         ) : (
-          /* Formulário de Aceite Eletrônico */
           <form onSubmit={handleSign} className="hp-card p-6 space-y-4 print:hidden">
-            <h2 className="text-sm font-bold text-[#012d63]">Confirmar Aceite e Assinatura</h2>
+            <div>
+              <h2 className="text-sm font-bold text-[#012d63]">
+                Confirmar Aceite e Assinatura
+                {contracts.length > 1 ? ` (${contracts.length} contratos)` : ''}
+              </h2>
+              {contracts.length > 1 && (
+                <p className="text-xs text-[#5a6577] mt-0.5">
+                  Sua assinatura única abaixo será registrada individualmente em cada um dos{' '}
+                  <strong>{contracts.length} contratos</strong> deste pacote.
+                </p>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -270,8 +331,12 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
                 className="mt-0.5 h-4 w-4 accent-[#eb5b29] rounded shrink-0"
               />
               <span>
-                Declaro que li integralmente este contrato e <strong>concordo com todos os termos</strong>,
-                reconhecendo a validade jurídica desta assinatura eletrônica.
+                Declaro que li integralmente{' '}
+                {contracts.length > 1
+                  ? `os ${contracts.length} contratos listados acima`
+                  : 'este contrato'}{' '}
+                e <strong>concordo com todos os termos</strong>, reconhecendo a validade jurídica
+                desta assinatura eletrônica.
               </span>
             </label>
 
@@ -291,7 +356,9 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
               ) : (
                 <ShieldCheck className="h-4 w-4" />
               )}
-              Aceitar e Assinar Contrato
+              {contracts.length > 1
+                ? `Aceitar e Assinar Todos (${contracts.length} contratos)`
+                : 'Aceitar e Assinar Contrato'}
             </button>
           </form>
         )}

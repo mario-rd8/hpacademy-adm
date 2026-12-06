@@ -802,32 +802,47 @@ async function handleApi(req, res, pathname) {
     return handlePublicReservationSubmit(req, res);
   }
 
-  // Rotas públicas de Assinatura Eletrônica de Contrato (/contrato/:token)
+  // Rotas públicas de Assinatura Eletrônica de Contrato — Envelope Único (/contrato/:token)
+  async function loadContractsByAnyToken(token) {
+    // 1. Tenta buscar pelo envelope_token (pacote completo)
+    const envResp = await supabaseRest(
+      'adm',
+      `student_contracts?envelope_token=eq.${encodeURIComponent(token)}&status=neq.cancelled&select=*&order=created_at.asc`
+    );
+    const envRows = envResp.ok ? await envResp.json() : [];
+    if (envRows.length > 0) return envRows;
+
+    // 2. Fallback: token individual de um contrato específico (ex.: PDF individual de um professor)
+    const oneResp = await supabaseRest(
+      'adm',
+      `student_contracts?token=eq.${encodeURIComponent(token)}&select=*&limit=1`
+    );
+    return oneResp.ok ? await oneResp.json() : [];
+  }
+
   if (pathname.startsWith('/api/public/contract/') && req.method === 'GET') {
     const token = decodeURIComponent(pathname.slice('/api/public/contract/'.length).split('/')[0] || '');
     if (!token) return sendJson(res, 400, { error: 'Token inválido.' });
 
-    const resp = await supabaseRest(
-      'adm',
-      `student_contracts?token=eq.${encodeURIComponent(token)}&select=*&limit=1`
-    );
-    const contract = resp.ok ? (await resp.json())?.[0] : null;
-    if (!contract) {
+    const contracts = await loadContractsByAnyToken(token);
+    if (contracts.length === 0) {
       return sendJson(res, 404, { error: 'Contrato não encontrado ou link expirado.' });
     }
 
-    // Marca como visualizado na primeira abertura
-    if (contract.status === 'pending') {
-      const nowIso = new Date().toISOString();
-      await supabaseRest('adm', `student_contracts?id=eq.${encodeURIComponent(contract.id)}`, {
-        method: 'PATCH',
-        body: { status: 'viewed', viewed_at: nowIso },
-      });
-      contract.status = 'viewed';
-      contract.viewed_at = nowIso;
+    // Marca como visualizado todos os contratos pendentes do envelope na primeira abertura
+    const nowIso = new Date().toISOString();
+    for (const c of contracts) {
+      if (c.status === 'pending') {
+        await supabaseRest('adm', `student_contracts?id=eq.${encodeURIComponent(c.id)}`, {
+          method: 'PATCH',
+          body: { status: 'viewed', viewed_at: nowIso },
+        });
+        c.status = 'viewed';
+        c.viewed_at = nowIso;
+      }
     }
 
-    return sendJson(res, 200, { contract });
+    return sendJson(res, 200, { contracts, contract: contracts[0] });
   }
 
   if (pathname.startsWith('/api/public/contract/') && pathname.endsWith('/sign') && req.method === 'POST') {
@@ -847,17 +862,15 @@ async function handleApi(req, res, pathname) {
       });
     }
 
-    const resp = await supabaseRest(
-      'adm',
-      `student_contracts?token=eq.${encodeURIComponent(token)}&select=*&limit=1`
-    );
-    const contract = resp.ok ? (await resp.json())?.[0] : null;
-    if (!contract) return sendJson(res, 404, { error: 'Contrato não encontrado.' });
-    if (contract.status === 'signed') {
-      return sendJson(res, 200, { ok: true, alreadySigned: true, contract });
+    const contracts = await loadContractsByAnyToken(token);
+    if (contracts.length === 0) return sendJson(res, 404, { error: 'Contrato não encontrado.' });
+
+    const alreadyAllSigned = contracts.every((c) => c.status === 'signed');
+    if (alreadyAllSigned) {
+      return sendJson(res, 200, { ok: true, alreadySigned: true, contracts, contract: contracts[0] });
     }
 
-    const expectedCpf = String(contract.recipient_cpf || '').replace(/\D/g, '');
+    const expectedCpf = String(contracts[0].recipient_cpf || '').replace(/\D/g, '');
     if (expectedCpf.length === 11 && expectedCpf !== signerCpfRaw) {
       return sendJson(res, 400, {
         error: 'O CPF informado não confere com o CPF do responsável cadastrado na matrícula.',
@@ -869,43 +882,69 @@ async function handleApi(req, res, pathname) {
     const signerUserAgent = String(req.headers['user-agent'] || '').slice(0, 300);
     const formattedCpf = `${signerCpfRaw.slice(0, 3)}.${signerCpfRaw.slice(3, 6)}.${signerCpfRaw.slice(6, 9)}-${signerCpfRaw.slice(9)}`;
 
-    const patchResp = await supabaseRest(
-      'adm',
-      `student_contracts?id=eq.${encodeURIComponent(contract.id)}`,
-      {
-        method: 'PATCH',
-        prefer: 'return=representation',
-        body: {
+    const updatedContracts = [];
+    for (const c of contracts) {
+      if (c.status === 'signed') {
+        updatedContracts.push(c);
+        continue;
+      }
+      const patchResp = await supabaseRest(
+        'adm',
+        `student_contracts?id=eq.${encodeURIComponent(c.id)}`,
+        {
+          method: 'PATCH',
+          prefer: 'return=representation',
+          body: {
+            status: 'signed',
+            signed_at: signedAt,
+            signer_name: signerName,
+            signer_cpf: formattedCpf,
+            signer_ip: signerIp,
+            signer_user_agent: signerUserAgent,
+          },
+        }
+      );
+      const upd = patchResp.ok ? (await patchResp.json())?.[0] : null;
+      updatedContracts.push(
+        upd || {
+          ...c,
           status: 'signed',
           signed_at: signedAt,
           signer_name: signerName,
           signer_cpf: formattedCpf,
           signer_ip: signerIp,
-          signer_user_agent: signerUserAgent,
-        },
-      }
-    );
-    const updated = patchResp.ok ? (await patchResp.json())?.[0] : null;
+        }
+      );
+    }
 
-    // Dispara cópia de confirmação por e-mail ao responsável (best-effort)
-    if (contract.recipient_email) {
+    // Dispara 1 único e-mail de confirmação listando todos os contratos assinados (best-effort)
+    const recipientEmail = contracts[0].recipient_email;
+    if (recipientEmail) {
       try {
         const origin = req.headers.origin || 'https://adm.hpacademy.com.br';
-        const viewUrl = `${origin}/contrato/${encodeURIComponent(contract.token)}`;
+        const viewUrl = `${origin}/contrato/${encodeURIComponent(token)}`;
         const signedAtBr = new Date(signedAt).toLocaleString('pt-BR', {
           timeZone: 'America/Sao_Paulo',
         });
+        const summaryTitle =
+          updatedContracts.length === 1
+            ? updatedContracts[0].title
+            : `${updatedContracts.length} Contratos (${updatedContracts.map((c) => c.title).join(' · ')})`;
+        const combinedHash = updatedContracts
+          .map((c) => `${c.title}: ${c.document_hash}`)
+          .join(' | ');
+
         await sendSmtpEmail({
-          to: contract.recipient_email,
-          subject: `✅ Comprovante de Assinatura — ${contract.title}`,
-          text: `Confirmamos sua assinatura eletrônica em ${contract.title} (${signedAtBr}). Hash: ${contract.document_hash}. Acesse: ${viewUrl}`,
+          to: recipientEmail,
+          subject: `✅ Comprovante de Assinatura — HP Academy (${updatedContracts.length} contrato${updatedContracts.length > 1 ? 's' : ''})`,
+          text: `Confirmamos sua assinatura eletrônica em ${summaryTitle} (${signedAtBr}). Acesse seus PDFs assinados em: ${viewUrl}`,
           html: buildContractSignedHtml({
             recipientName: signerName,
-            studentName: contract.recipient_name || '',
-            contractTitle: contract.title,
+            studentName: contracts[0].recipient_name || '',
+            contractTitle: summaryTitle,
             signedAtBr,
             signerCpf: formattedCpf,
-            documentHash: contract.document_hash,
+            documentHash: combinedHash,
             viewUrl,
           }),
         });
@@ -914,7 +953,11 @@ async function handleApi(req, res, pathname) {
       }
     }
 
-    return sendJson(res, 200, { ok: true, contract: updated || { ...contract, status: 'signed', signed_at: signedAt } });
+    return sendJson(res, 200, {
+      ok: true,
+      contracts: updatedContracts,
+      contract: updatedContracts[0],
+    });
   }
 
   // Rotas autenticadas (JWT Supabase)
@@ -1616,7 +1659,7 @@ async function handleApi(req, res, pathname) {
     });
   }
 
-  // Gerar e enviar contrato(s) digital(is) com link de assinatura eletrônica (WhatsApp + E-mail)
+  // Gerar e enviar contrato(s) digital(is) em ENVELOPE ÚNICO (1 único link, 1 e-mail, 1 WhatsApp)
   if (pathname === '/api/contracts/create-and-send' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const {
@@ -1624,7 +1667,7 @@ async function handleApi(req, res, pathname) {
       academicYear,
       sendEmail = true,
       sendWhatsApp = true,
-      items = [], // [{ scope, teacherId, title, template, coursesSummary, monthlyTotalLabel }]
+      items = [],
     } = body;
 
     if (!studentId || !Array.isArray(items) || items.length === 0) {
@@ -1646,12 +1689,85 @@ async function handleApi(req, res, pathname) {
     const origin = req.headers.origin || 'https://adm.hpacademy.com.br';
     const todayBr = new Date().toLocaleDateString('pt-BR');
 
-    const createdContracts = [];
-    const warnings = [];
-    const instanceName = sendWhatsApp ? await resolveClientWhatsAppInstance() : '';
+    // Envelope único: 1 único link para o responsável ler e assinar todos os contratos de uma vez
+    const envelopeToken = crypto.randomBytes(18).toString('hex');
+    const envelopeSignUrl = `${origin}/contrato/${envelopeToken}`;
+    const envelopeTitles = items.map((it) => it.title);
+    const envelopeSummary =
+      items.length === 1
+        ? items[0].title
+        : `${items.length} Contratos (${envelopeTitles.join(' · ')})`;
 
-    for (const item of items) {
-      const token = crypto.randomBytes(18).toString('hex');
+    const channels = { email: false, whatsapp: false };
+    const warnings = [];
+
+    // 1 único E-mail com o link do envelope
+    if (sendEmail) {
+      if (!recipientEmail) {
+        warnings.push('Responsável sem e-mail cadastrado');
+      } else {
+        try {
+          await sendSmtpEmail({
+            to: recipientEmail,
+            subject: `Contrato${items.length > 1 ? 's' : ''} Digital${items.length > 1 ? 'is' : ''} HP Academy — ${student.full_name}`,
+            text: `Olá ${recipientName}! Segue o link único para leitura e assinatura eletrônica (${envelopeSummary}) de ${student.full_name}: ${envelopeSignUrl}`,
+            html: buildContractInviteHtml({
+              recipientName,
+              studentName: student.full_name,
+              contractTitle: envelopeSummary,
+              signUrl: envelopeSignUrl,
+            }),
+          });
+          channels.email = true;
+        } catch (mailErr) {
+          warnings.push(
+            `E-mail: ${mailErr instanceof Error ? mailErr.message : 'erro SMTP'}`
+          );
+        }
+      }
+    }
+
+    // 1 única mensagem no WhatsApp com o link do envelope
+    if (sendWhatsApp) {
+      const instanceName = await resolveClientWhatsAppInstance();
+      if (recipientPhone.length < 12) {
+        warnings.push('Responsável sem WhatsApp válido');
+      } else if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY || !instanceName) {
+        warnings.push('WhatsApp: Evolution API não configurada');
+      } else {
+        const listLines = items.map((it, idx) => `${idx + 1}. ${it.title}`).join('\n');
+        const waText = [
+          `Olá *${recipientName}*! Tudo bem?`,
+          '',
+          `O${items.length > 1 ? 's' : ''} contrato${items.length > 1 ? 's' : ''} do(a) aluno(a) *${student.full_name}* já está${items.length > 1 ? 'ão' : ''} pronto${items.length > 1 ? 's' : ''} para leitura e assinatura eletrônica em um único link:`,
+          '',
+          listLines,
+          '',
+          `📄 ${envelopeSignUrl}`,
+          '',
+          'Basta abrir o link, conferir os dados e clicar em *Aceitar e Assinar*. — *Equipe HP Academy*',
+        ].join('\n');
+
+        const evoResp = await fetch(
+          `${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`,
+          {
+            method: 'POST',
+            headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ number: recipientPhone, text: waText }),
+          }
+        );
+        if (evoResp.ok) {
+          channels.whatsapp = true;
+        } else {
+          warnings.push('WhatsApp: falha no envio');
+        }
+      }
+    }
+
+    // Grava cada contrato individualmente no banco (com seu próprio token, texto congelado e Hash SHA-256),
+    // todos ligados pelo mesmo envelope_token
+    const rowsToInsert = items.map((item) => {
+      const individualToken = crypto.randomBytes(18).toString('hex');
       const renderedBody = renderContractTemplate(item.template, {
         nome_aluno: student.full_name,
         matricula: student.registration_number,
@@ -1666,98 +1782,39 @@ async function handleApi(req, res, pathname) {
         data_hoje: todayBr,
         professor: item.teacherName || 'HP Academy',
       });
-
       const documentHash = crypto.createHash('sha256').update(renderedBody, 'utf8').digest('hex');
-      const signUrl = `${origin}/contrato/${token}`;
 
-      const channels = { email: false, whatsapp: false };
+      return {
+        token: individualToken,
+        envelope_token: envelopeToken,
+        student_id: student.id,
+        academic_year: Number(academicYear) || new Date().getFullYear(),
+        scope: item.scope || 'SSA',
+        teacher_id: item.teacherId || null,
+        title: item.title,
+        rendered_body: renderedBody,
+        document_hash: documentHash,
+        status: 'pending',
+        sent_channels: channels,
+        recipient_name: recipientName,
+        recipient_email: recipientEmail || null,
+        recipient_phone: recipientPhone || null,
+        recipient_cpf: recipientCpf || null,
+        created_by: user.id,
+      };
+    });
 
-      if (sendEmail) {
-        if (!recipientEmail) {
-          warnings.push(`${item.title}: responsável sem e-mail cadastrado`);
-        } else {
-          try {
-            await sendSmtpEmail({
-              to: recipientEmail,
-              subject: `Contrato Digital HP Academy — ${student.full_name} (${item.title})`,
-              text: `Olá ${recipientName}! Segue o link para leitura e assinatura eletrônica do contrato (${item.title}) de ${student.full_name}: ${signUrl}`,
-              html: buildContractInviteHtml({
-                recipientName,
-                studentName: student.full_name,
-                contractTitle: item.title,
-                signUrl,
-              }),
-            });
-            channels.email = true;
-          } catch (mailErr) {
-            warnings.push(
-              `${item.title} (E-mail): ${mailErr instanceof Error ? mailErr.message : 'erro SMTP'}`
-            );
-          }
-        }
-      }
-
-      if (sendWhatsApp) {
-        if (recipientPhone.length < 12) {
-          warnings.push(`${item.title}: responsável sem WhatsApp válido`);
-        } else if (!EVOLUTION_API_URL || !EVOLUTION_API_KEY || !instanceName) {
-          warnings.push(`${item.title} (WhatsApp): Evolution API não configurada`);
-        } else {
-          const waText = [
-            `Olá *${recipientName}*! Tudo bem?`,
-            '',
-            `Segue o link do contrato digital (*${item.title}*) do(a) aluno(a) *${student.full_name}* para leitura e assinatura eletrônica:`,
-            '',
-            `📄 ${signUrl}`,
-            '',
-            'Basta abrir o link, conferir os dados e clicar em *Aceitar e Assinar*. — *Equipe HP Academy*',
-          ].join('\n');
-
-          const evoResp = await fetch(
-            `${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`,
-            {
-              method: 'POST',
-              headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ number: recipientPhone, text: waText }),
-            }
-          );
-          if (evoResp.ok) {
-            channels.whatsapp = true;
-          } else {
-            warnings.push(`${item.title} (WhatsApp): falha no envio`);
-          }
-        }
-      }
-
-      const insResp = await supabaseRest('adm', 'student_contracts', {
-        method: 'POST',
-        prefer: 'return=representation',
-        body: [
-          {
-            token,
-            student_id: student.id,
-            academic_year: Number(academicYear) || new Date().getFullYear(),
-            scope: item.scope || 'SSA',
-            teacher_id: item.teacherId || null,
-            title: item.title,
-            rendered_body: renderedBody,
-            document_hash: documentHash,
-            status: 'pending',
-            sent_channels: channels,
-            recipient_name: recipientName,
-            recipient_email: recipientEmail || null,
-            recipient_phone: recipientPhone || null,
-            recipient_cpf: recipientCpf || null,
-            created_by: user.id,
-          },
-        ],
-      });
-      const created = insResp.ok ? (await insResp.json())?.[0] : null;
-      if (created) createdContracts.push({ ...created, signUrl });
-    }
+    const insResp = await supabaseRest('adm', 'student_contracts', {
+      method: 'POST',
+      prefer: 'return=representation',
+      body: rowsToInsert,
+    });
+    const createdContracts = insResp.ok ? await insResp.json() : [];
 
     return sendJson(res, 200, {
       ok: true,
+      envelopeToken,
+      envelopeSignUrl,
       contracts: createdContracts,
       warnings,
     });

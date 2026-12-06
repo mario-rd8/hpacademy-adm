@@ -376,6 +376,7 @@ export interface CrmWhatsAppSettings {
 export interface StudentContract {
   id: string;
   token: string;
+  envelope_token?: string | null;
   student_id: string;
   academic_year: number;
   scope: string;

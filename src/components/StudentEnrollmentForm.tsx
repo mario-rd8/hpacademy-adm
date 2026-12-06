@@ -1610,7 +1610,8 @@ export function StudentEnrollmentForm({
           </div>
           <div className="space-y-2">
             {studentContracts.map((ct) => {
-              const link = `${window.location.origin}/contrato/${ct.token}`;
+              const envelopeLink = `${window.location.origin}/contrato/${ct.envelope_token || ct.token}`;
+              const individualLink = `${window.location.origin}/contrato/${ct.token}`;
               const isSigned = ct.status === 'signed';
               const isViewed = ct.status === 'viewed';
               return (
@@ -1643,7 +1644,7 @@ export function StudentEnrollmentForm({
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(link);
+                        navigator.clipboard.writeText(envelopeLink);
                         setCopiedContractToken(ct.token);
                         setTimeout(() => setCopiedContractToken(null), 1800);
                       }}
@@ -1657,7 +1658,7 @@ export function StudentEnrollmentForm({
                       {copiedContractToken === ct.token ? 'Copiado' : 'Link'}
                     </button>
                     <a
-                      href={link}
+                      href={individualLink}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 rounded-lg bg-[#012d63] hover:bg-[#001f47] text-white px-2.5 py-1 text-[11px] font-bold"
