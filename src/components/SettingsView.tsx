@@ -37,6 +37,7 @@ import type {
   UserProfile,
 } from '../types/database.types';
 import { formatPhoneMask, normalizePhoneToDb } from '../utils/format';
+import { DEFAULT_SSA_CONTRACT_TEMPLATE } from '../utils/contractTemplates';
 
 export interface SettingsViewProps {
   onDirtyChange?: (dirty: boolean) => void;
@@ -54,7 +55,7 @@ const DEFAULT_SETTINGS: AdmSettings = {
   agent_rules: '',
   ssa_contract_path: null,
   ssa_contract_name: null,
-  ssa_contract_template: '',
+  ssa_contract_template: DEFAULT_SSA_CONTRACT_TEMPLATE,
   smtp_provider: 'hostinger',
   smtp_host: 'smtp.hostinger.com',
   smtp_port: 465,
@@ -1535,7 +1536,14 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             </p>
           )}
         </div>
-        <div className="px-4 py-3 bg-[#f6f7f9] border-t border-[#e5e9f0] flex justify-end">
+        <div className="px-4 py-3 bg-[#f6f7f9] border-t border-[#e5e9f0] flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => patchSettings({ ssa_contract_template: DEFAULT_SSA_CONTRACT_TEMPLATE })}
+            className="text-xs font-bold text-[#5a6577] hover:text-[#012d63] underline cursor-pointer"
+          >
+            Carregar cláusulas oficiais (14 cláusulas)
+          </button>
           <button
             type="button"
             disabled={saving}

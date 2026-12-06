@@ -59,6 +59,10 @@ import {
 } from '../utils/format';
 import { AppModal } from './AppModal';
 import { UnsavedChangesModal } from './UnsavedChangesModal';
+import {
+  DEFAULT_SSA_CONTRACT_TEMPLATE,
+  DEFAULT_TEACHER_CONTRACT_TEMPLATE,
+} from '../utils/contractTemplates';
 
 interface StudentEnrollmentFormProps {
   studentId: string | 'new';
@@ -553,6 +557,7 @@ export function StudentEnrollmentForm({
       scope: string;
       teacherId: string | null;
       teacherName: string;
+      teacherCpf: string;
       title: string;
       template: string;
       coursesSummary: string;
@@ -570,15 +575,15 @@ export function StudentEnrollmentForm({
         })
         .join('\n');
       const ssaTotal = ssaEnrs.reduce((acc, e) => acc + Number(e.net_monthly_fee || 0), 0);
-      const defaultSsaTpl = `CONTRATO DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS — HP ACADEMY (SSA)\n\nCONTRATANTE: {{nome_responsavel}}, CPF {{cpf_responsavel}}, e-mail {{email_responsavel}}.\nALUNO(A): {{nome_aluno}} (Matrícula #{{matricula}}) • Ano Letivo {{ano_letivo}}.\n\nCURSOS E TURMAS CONTRATADOS:\n{{cursos_turmas}}\n\nVALOR MENSAL LÍQUIDO: {{valor_mensal}} (vencimento dia {{dia_vencimento}}).\n\nDeclaro estar ciente e de acordo com as condições acima, reconhecendo a validade jurídica deste aceite eletrônico (Lei nº 14.063/2020).\n\nRecife/PE, {{data_hoje}}.`;
 
       list.push({
         key: 'SSA',
         scope: 'SSA',
         teacherId: null,
-        teacherName: 'HP Academy',
+        teacherName: 'ESPAÇO QUÍMICA PROFESSOR PAULO WENDEL EIRELI – EPP',
+        teacherCpf: '18.813.065/0001-11',
         title: 'Contrato SSA (HP Academy)',
-        template: ssaContract.template?.trim() || defaultSsaTpl,
+        template: ssaContract.template?.trim() || DEFAULT_SSA_CONTRACT_TEMPLATE,
         coursesSummary: ssaSummary,
         monthlyTotalLabel: formatCurrencyBr(ssaTotal),
       });
@@ -610,15 +615,15 @@ export function StudentEnrollmentForm({
         })
         .join('\n');
       const total = enrList.reduce((acc, e) => acc + Number(e.net_monthly_fee || 0), 0);
-      const defaultTeacherTpl = `CONTRATO DE PRESTAÇÃO DE SERVIÇOS EDUCACIONAIS — PROF. {{professor}}\n\nCONTRATANTE: {{nome_responsavel}}, CPF {{cpf_responsavel}}, e-mail {{email_responsavel}}.\nALUNO(A): {{nome_aluno}} (Matrícula #{{matricula}}) • Ano Letivo {{ano_letivo}}.\n\nMATÉRIAS E TURMAS CONTRATADAS:\n{{cursos_turmas}}\n\nVALOR MENSAL LÍQUIDO: {{valor_mensal}} (vencimento dia {{dia_vencimento}}).\n\nDeclaro estar ciente e de acordo com as condições acima, reconhecendo a validade jurídica deste aceite eletrônico (Lei nº 14.063/2020).\n\nRecife/PE, {{data_hoje}}.`;
 
       list.push({
         key: `teacher-${t.id}`,
         scope: enrList[0]?.modality || 'ENEM',
         teacherId: t.id,
         teacherName: t.full_name,
+        teacherCpf: t.cpf ? formatCpfMask(t.cpf) : 'Não informado',
         title: `Contrato ENEM — Prof. ${t.full_name}`,
-        template: t.contract_template?.trim() || defaultTeacherTpl,
+        template: t.contract_template?.trim() || DEFAULT_TEACHER_CONTRACT_TEMPLATE,
         coursesSummary: summary,
         monthlyTotalLabel: formatCurrencyBr(total),
       });
@@ -652,6 +657,7 @@ export function StudentEnrollmentForm({
             scope: c.scope,
             teacherId: c.teacherId,
             teacherName: c.teacherName,
+            teacherCpf: c.teacherCpf,
             title: c.title,
             template: c.template,
             coursesSummary: c.coursesSummary,

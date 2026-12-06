@@ -1781,6 +1781,7 @@ async function handleApi(req, res, pathname) {
         ano_letivo: String(academicYear || new Date().getFullYear()),
         data_hoje: todayBr,
         professor: item.teacherName || 'HP Academy',
+        cpf_professor: item.teacherCpf || 'Não informado',
       });
       const documentHash = crypto.createHash('sha256').update(renderedBody, 'utf8').digest('hex');
 
