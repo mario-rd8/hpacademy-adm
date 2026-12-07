@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Ban,
   Calendar as CalendarIcon,
+  CalendarClock,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -35,6 +36,7 @@ import type {
 import { formatCurrencyBr, formatPhoneMask, MODALITY_LABELS } from '../utils/format';
 import { AppModal } from './AppModal';
 import { AttendanceView } from './AttendanceView';
+import { SchedulingSettingsModal } from './SchedulingSettingsModal';
 
 interface CalendarEventRow {
   id: string;
@@ -54,6 +56,10 @@ interface CalendarEventRow {
   end_time: string;
   status: 'scheduled' | 'completed' | 'cancelled';
   notes: string | null;
+  lead_id?: string | null;
+  lead_name?: string | null;
+  lead_whatsapp?: string | null;
+  lead_interest?: string | null;
 }
 
 export interface CalendarViewProps {
@@ -236,6 +242,7 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
 
   // Modal Unificado "+ Adicionar"
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [schedulingModalOpen, setSchedulingModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [eventType, setEventType] = useState<Exclude<CalendarEventType, 'block'>>('particular');
   const [title, setTitle] = useState('');
@@ -825,13 +832,13 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
       mode === 'week'
         ? weekDays
         : monthDays
-            .filter((d) => d.inMonth)
-            .map((d) => ({
-              ...d,
-              full:
-                WEEKDAYS_HEADER.find((h) => h.dow === d.dow)?.full ||
-                d.date.toLocaleDateString('pt-BR'),
-            }));
+          .filter((d) => d.inMonth)
+          .map((d) => ({
+            ...d,
+            full:
+              WEEKDAYS_HEADER.find((h) => h.dow === d.dow)?.full ||
+              d.date.toLocaleDateString('pt-BR'),
+          }));
 
     const periodTitle =
       mode === 'week'
@@ -979,27 +986,36 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
             WhatsApp
           </button>
 
+          {/* Ação direta 3: Configurar horários de atendimento presencial (LP /agendar) */}
+          <button
+            type="button"
+            onClick={() => setSchedulingModalOpen(true)}
+            title="Definir horários semanais e bloqueios para visitas presenciais (/agendar)"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
+          >
+            <CalendarClock className="h-3.5 w-3.5" />
+            Horários de Atendimento
+          </button>
+
           {/* Seletor Semana | Mês */}
           <div className="inline-flex rounded-xl bg-white p-0.5 border border-[#d0d9e6]">
             <button
               type="button"
               onClick={() => setMode('week')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                mode === 'week'
-                  ? 'bg-[#012d63] text-white'
-                  : 'text-[#5a6577] hover:text-[#012d63]'
-              }`}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${mode === 'week'
+                ? 'bg-[#012d63] text-white'
+                : 'text-[#5a6577] hover:text-[#012d63]'
+                }`}
             >
               Semana
             </button>
             <button
               type="button"
               onClick={() => setMode('month')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                mode === 'month'
-                  ? 'bg-[#012d63] text-white'
-                  : 'text-[#5a6577] hover:text-[#012d63]'
-              }`}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${mode === 'month'
+                ? 'bg-[#012d63] text-white'
+                : 'text-[#5a6577] hover:text-[#012d63]'
+                }`}
             >
               Mês
             </button>
@@ -1010,11 +1026,10 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
             <button
               type="button"
               onClick={() => setFilterOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
-                activeFiltersCount < totalPossibleFilters
-                  ? 'border-[#eb5b29] bg-[#fff3ee] text-[#eb5b29]'
-                  : 'border-[#d0d9e6] bg-white text-[#012d63] hover:border-[#012d63]'
-              }`}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${activeFiltersCount < totalPossibleFilters
+                ? 'border-[#eb5b29] bg-[#fff3ee] text-[#eb5b29]'
+                : 'border-[#d0d9e6] bg-white text-[#012d63] hover:border-[#012d63]'
+                }`}
             >
               <Filter className="h-3.5 w-3.5" />
               Filtros
@@ -1067,11 +1082,11 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
                   {(programCourses.length > 0
                     ? programCourses
                     : [
-                        { code: 'ENEM', name: 'ENEM', color: '#eb5b29' },
-                        { code: 'SSA_1', name: 'SSA 1', color: '#012d63' },
-                        { code: 'SSA_2', name: 'SSA 2', color: '#0a4388' },
-                        { code: 'SSA_3', name: 'SSA 3', color: '#1459ad' },
-                      ]
+                      { code: 'ENEM', name: 'ENEM', color: '#eb5b29' },
+                      { code: 'SSA_1', name: 'SSA 1', color: '#012d63' },
+                      { code: 'SSA_2', name: 'SSA 2', color: '#0a4388' },
+                      { code: 'SSA_3', name: 'SSA 3', color: '#1459ad' },
+                    ]
                   ).map((pc) => {
                     const checked = selectedCourseCodes.includes(pc.code);
                     return (
@@ -1182,13 +1197,12 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
       {mode === 'week' && (
         <div
           key={animKey}
-          className={`hp-card overflow-x-auto ${
-            navDir === 'left'
-              ? 'animate-slide-week-left'
-              : navDir === 'right'
-                ? 'animate-slide-week-right'
-                : 'animate-view-in'
-          }`}
+          className={`hp-card overflow-x-auto ${navDir === 'left'
+            ? 'animate-slide-week-left'
+            : navDir === 'right'
+              ? 'animate-slide-week-right'
+              : 'animate-view-in'
+            }`}
         >
           <div className="min-w-[820px]">
             {/* Cabeçalhos dos dias (clicáveis -> Modal do Dia) */}
@@ -1204,14 +1218,12 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
                     type="button"
                     onClick={() => setDayModalIso(day.iso)}
                     title="Clique para abrir a Agenda do Dia (Cancelamentos e Atas)"
-                    className={`p-2.5 text-center border-r last:border-r-0 border-[#e5e9f0] transition-colors cursor-pointer group ${
-                      isToday ? 'bg-[#012d63] text-white' : 'hover:bg-[#e9eef6] text-[#012d63]'
-                    }`}
+                    className={`p-2.5 text-center border-r last:border-r-0 border-[#e5e9f0] transition-colors cursor-pointer group ${isToday ? 'bg-[#012d63] text-white' : 'hover:bg-[#e9eef6] text-[#012d63]'
+                      }`}
                   >
                     <div
-                      className={`text-[10px] font-bold tracking-wider ${
-                        isToday ? 'text-white/80' : 'text-[#5a6577]'
-                      }`}
+                      className={`text-[10px] font-bold tracking-wider ${isToday ? 'text-white/80' : 'text-[#5a6577]'
+                        }`}
                     >
                       {day.label}
                     </div>
@@ -1286,13 +1298,12 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
                             width: `calc(${widthPct}% - 4px)`,
                             borderLeftColor: item.color,
                           }}
-                          className={`absolute rounded-lg border border-l-[3px] px-1.5 py-1 text-left overflow-hidden transition-colors cursor-pointer ${
-                            item.isCancelled
-                              ? 'bg-red-50/90 border-red-200 opacity-70 line-through'
-                              : item.kind === 'event'
-                                ? 'bg-[#fff7f4] border-[#f4c9b8] hover:border-[#eb5b29]'
-                                : 'bg-[#f4f7fc] border-[#d0d9e6] hover:border-[#012d63]'
-                          }`}
+                          className={`absolute rounded-lg border border-l-[3px] px-1.5 py-1 text-left overflow-hidden transition-colors cursor-pointer ${item.isCancelled
+                            ? 'bg-red-50/90 border-red-200 opacity-70 line-through'
+                            : item.kind === 'event'
+                              ? 'bg-[#fff7f4] border-[#f4c9b8] hover:border-[#eb5b29]'
+                              : 'bg-[#f4f7fc] border-[#d0d9e6] hover:border-[#012d63]'
+                            }`}
                         >
                           <div className="text-[10px] font-extrabold text-[#012d63] truncate leading-tight">
                             {item.title}
@@ -1367,15 +1378,13 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
                     setMode('week');
                   }}
                   title="Clique para abrir a visão semanal desta semana"
-                  className={`min-h-[92px] p-1.5 border-b border-r border-[#e5e9f0] text-left align-top transition-colors cursor-pointer ${
-                    d.inMonth ? 'bg-white hover:bg-[#f4f7fc]' : 'bg-[#f6f7f9] opacity-50'
-                  }`}
+                  className={`min-h-[92px] p-1.5 border-b border-r border-[#e5e9f0] text-left align-top transition-colors cursor-pointer ${d.inMonth ? 'bg-white hover:bg-[#f4f7fc]' : 'bg-[#f6f7f9] opacity-50'
+                    }`}
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span
-                      className={`text-xs font-bold inline-flex items-center justify-center h-6 w-6 rounded-full ${
-                        isToday ? 'bg-[#eb5b29] text-white' : 'text-[#012d63]'
-                      }`}
+                      className={`text-xs font-bold inline-flex items-center justify-center h-6 w-6 rounded-full ${isToday ? 'bg-[#eb5b29] text-white' : 'text-[#012d63]'
+                        }`}
                     >
                       {d.date.getDate()}
                     </span>
@@ -1460,9 +1469,8 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
                   <div
                     key={item.id}
                     style={{ borderLeftColor: item.color }}
-                    className={`hp-card border-l-4 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                      item.isCancelled ? 'opacity-65 bg-red-50/40' : ''
-                    }`}
+                    className={`hp-card border-l-4 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${item.isCancelled ? 'opacity-65 bg-red-50/40' : ''
+                      }`}
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -1481,13 +1489,53 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
                           <Clock className="h-3.5 w-3.5 text-[#eb5b29]" />
                           {item.startTime} – {item.endTime}
                         </span>
-                        <span>Matéria: {item.subjectName}</span>
-                        <span>Prof.: {item.teacherName}</span>
+                        {item.eventType === 'atendimento' && item.rawEvent?.lead_name ? (
+                          <>
+                            <span>
+                              Lead: <strong className="text-[#012d63]">{item.rawEvent.lead_name}</strong>
+                            </span>
+                            {item.rawEvent.lead_whatsapp && (
+                              <a
+                                href={`https://wa.me/${item.rawEvent.lead_whatsapp.replace(/\D/g, '')}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-bold text-emerald-700 hover:underline"
+                              >
+                                {formatPhoneMask(item.rawEvent.lead_whatsapp)}
+                              </a>
+                            )}
+                            {item.rawEvent.lead_interest && (
+                              <span className="rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                Interesse: {item.rawEvent.lead_interest}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span>Matéria: {item.subjectName}</span>
+                            <span>Prof.: {item.teacherName}</span>
+                          </>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      {!item.isCancelled && (
+                      {item.eventType === 'atendimento' && item.rawEvent && !item.isCancelled ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await admDb()
+                              .from('calendar_events')
+                              .update({ status: 'cancelled' })
+                              .eq('id', item.rawEvent!.id);
+                            setEvents((prev) => prev.filter((ev) => ev.id !== item.rawEvent!.id));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 hover:bg-red-600 text-red-700 hover:text-white px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <Ban className="h-3.5 w-3.5" />
+                          Cancelar Visita
+                        </button>
+                      ) : !item.isCancelled ? (
                         <button
                           type="button"
                           onClick={() => openCancelClassModal(item, dayModalInfo.iso)}
@@ -1496,7 +1544,7 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
                           <Ban className="h-3.5 w-3.5" />
                           Aula Cancelada
                         </button>
-                      )}
+                      ) : null}
                       {item.kind === 'class' && item.classId && (
                         <button
                           type="button"
@@ -1723,239 +1771,238 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
           onChange={() => setAddModalDirty(true)}
           className="overflow-y-auto p-5 space-y-4"
         >
-            <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
-              <h3 className="text-sm font-bold text-[#012d63]">
-                {editingId ? 'Editar Evento' : 'Adicionar ao Calendário'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setAddModalOpen(false)}
-                className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+          <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
+            <h3 className="text-sm font-bold text-[#012d63]">
+              {editingId ? 'Editar Evento' : 'Adicionar ao Calendário'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(false)}
+              className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
 
-            {/* Seletor do Tipo de Evento */}
-            <div className="space-y-1.5">
-              <label className="block text-[11px] font-bold uppercase text-[#5a6577]">
-                Tipo de evento
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {ALL_EVENT_TYPES.map((t) => {
-                  const selected = eventType === t;
-                  return (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setEventType(t)}
-                      className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition-colors cursor-pointer ${
-                        selected
-                          ? 'bg-[#012d63] text-white border-[#012d63]'
-                          : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
+          {/* Seletor do Tipo de Evento */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-bold uppercase text-[#5a6577]">
+              Tipo de evento
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_EVENT_TYPES.map((t) => {
+                const selected = eventType === t;
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setEventType(t)}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition-colors cursor-pointer ${selected
+                      ? 'bg-[#012d63] text-white border-[#012d63]'
+                      : 'bg-[#f6f7f9] text-[#5a6577] border-[#d0d9e6] hover:border-[#012d63]/40'
                       }`}
-                    >
-                      {EVENT_TYPE_META[t].label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Campos específicos */}
-            {eventType !== 'particular' && (
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
-                  Título
-                </label>
-                <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={`Ex: ${EVENT_TYPE_META[eventType].label}...`}
-                  className="w-full rounded-xl border border-[#d0d9e6] px-3 py-2 text-xs text-[#0f1f38]"
-                />
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {(eventType === 'particular' || eventType === 'reposicao' || eventType === 'extra') && (
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
-                    Aluno {eventType === 'particular' ? '*' : '(opcional)'}
-                  </label>
-                  <select
-                    required={eventType === 'particular'}
-                    value={studentId}
-                    onChange={(e) => setStudentId(e.target.value)}
-                    className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#0f1f38]"
                   >
-                    <option value="">Selecione o aluno...</option>
-                    {students.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+                    {EVENT_TYPE_META[t].label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
+          {/* Campos específicos */}
+          {eventType !== 'particular' && (
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                Título
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={`Ex: ${EVENT_TYPE_META[eventType].label}...`}
+                className="w-full rounded-xl border border-[#d0d9e6] px-3 py-2 text-xs text-[#0f1f38]"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {(eventType === 'particular' || eventType === 'reposicao' || eventType === 'extra') && (
               <div>
                 <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
-                  Professor / Responsável {eventType === 'particular' ? '*' : '(opcional)'}
+                  Aluno {eventType === 'particular' ? '*' : '(opcional)'}
                 </label>
                 <select
                   required={eventType === 'particular'}
-                  value={teacherId}
-                  onChange={(e) => setTeacherId(e.target.value)}
+                  value={studentId}
+                  onChange={(e) => setStudentId(e.target.value)}
                   className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#0f1f38]"
                 >
-                  <option value="">Selecione...</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.full_name}
+                  <option value="">Selecione o aluno...</option>
+                  {students.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.full_name}
                     </option>
                   ))}
                 </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
-                  Data
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={eventDate}
-                  onChange={(e) => setEventDate(e.target.value)}
-                  className="w-full rounded-xl border border-[#d0d9e6] px-2.5 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
-                  Início
-                </label>
-                <input
-                  type="time"
-                  required
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  className="w-full rounded-xl border border-[#d0d9e6] px-2.5 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
-                  Fim
-                </label>
-                <input
-                  type="time"
-                  required
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  className="w-full rounded-xl border border-[#d0d9e6] px-2.5 py-2 text-xs"
-                />
-              </div>
-            </div>
-
-            {/* Recorrência e Valor Unitário para Aula Particular */}
-            {eventType === 'particular' && !editingId && (
-              <div className="rounded-xl border border-[#f4c9b8] bg-[#fff7f4] p-3.5 space-y-2.5">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase text-[#012d63] mb-1">
-                      Quantas vezes se repete?
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={52}
-                      value={repeatCount}
-                      onChange={(e) =>
-                        setRepeatCount(Math.max(1, Math.min(52, Number(e.target.value) || 1)))
-                      }
-                      className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-bold text-[#012d63]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase text-[#012d63] mb-1">
-                      Valor unitário da aula (R$)
-                    </label>
-                    <input
-                      type="number"
-                      step="5"
-                      min="0"
-                      value={unitPrice}
-                      onChange={(e) => setUnitPrice(e.target.value)}
-                      className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-bold text-[#012d63]"
-                    />
-                  </div>
-                </div>
-                <p className="text-[11px] text-[#5a6577]">
-                  Serão agendadas{' '}
-                  <strong className="text-[#012d63]">{repeatCount} aula(s) semanal(is)</strong> e
-                  gerados{' '}
-                  <strong className="text-[#eb5b29]">
-                    {repeatCount} card(s) de{' '}
-                    {formatCurrencyBr(Number.parseFloat(unitPrice.replace(',', '.')) || 0)}
-                  </strong>{' '}
-                  no Acompanhamento Financeiro do aluno (conectados ao PIX do professor).
-                </p>
               </div>
             )}
 
             <div>
               <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
-                Observações
+                Professor / Responsável {eventType === 'particular' ? '*' : '(opcional)'}
               </label>
-              <textarea
-                rows={2}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Detalhes opcionais..."
-                className="w-full rounded-xl border border-[#d0d9e6] p-2.5 text-xs"
+              <select
+                required={eventType === 'particular'}
+                value={teacherId}
+                onChange={(e) => setTeacherId(e.target.value)}
+                className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-xs font-semibold text-[#0f1f38]"
+              >
+                <option value="">Selecione...</option>
+                {teachers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.full_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                Data
+              </label>
+              <input
+                type="date"
+                required
+                value={eventDate}
+                onChange={(e) => setEventDate(e.target.value)}
+                className="w-full rounded-xl border border-[#d0d9e6] px-2.5 py-2 text-xs"
               />
             </div>
-
-            {modalError && (
-              <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
-                {modalError}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#e5e9f0]">
-              {editingId ? (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteEvent(editingId)}
-                  className="inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold text-red-600 hover:bg-red-50 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Excluir
-                </button>
-              ) : (
-                <div />
-              )}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAddModalOpen(false)}
-                  className="rounded-xl border border-[#d0d9e6] px-4 py-2 text-xs font-bold text-[#5a6577] cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold cursor-pointer"
-                >
-                  {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                  Salvar
-                </button>
-              </div>
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                Início
+              </label>
+              <input
+                type="time"
+                required
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="w-full rounded-xl border border-[#d0d9e6] px-2.5 py-2 text-xs"
+              />
             </div>
-          </form>
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+                Fim
+              </label>
+              <input
+                type="time"
+                required
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                className="w-full rounded-xl border border-[#d0d9e6] px-2.5 py-2 text-xs"
+              />
+            </div>
+          </div>
+
+          {/* Recorrência e Valor Unitário para Aula Particular */}
+          {eventType === 'particular' && !editingId && (
+            <div className="rounded-xl border border-[#f4c9b8] bg-[#fff7f4] p-3.5 space-y-2.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#012d63] mb-1">
+                    Quantas vezes se repete?
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={52}
+                    value={repeatCount}
+                    onChange={(e) =>
+                      setRepeatCount(Math.max(1, Math.min(52, Number(e.target.value) || 1)))
+                    }
+                    className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-bold text-[#012d63]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#012d63] mb-1">
+                    Valor unitário da aula (R$)
+                  </label>
+                  <input
+                    type="number"
+                    step="5"
+                    min="0"
+                    value={unitPrice}
+                    onChange={(e) => setUnitPrice(e.target.value)}
+                    className="w-full rounded-xl border border-[#d0d9e6] bg-white px-3 py-2 text-sm font-bold text-[#012d63]"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-[#5a6577]">
+                Serão agendadas{' '}
+                <strong className="text-[#012d63]">{repeatCount} aula(s) semanal(is)</strong> e
+                gerados{' '}
+                <strong className="text-[#eb5b29]">
+                  {repeatCount} card(s) de{' '}
+                  {formatCurrencyBr(Number.parseFloat(unitPrice.replace(',', '.')) || 0)}
+                </strong>{' '}
+                no Acompanhamento Financeiro do aluno (conectados ao PIX do professor).
+              </p>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-[11px] font-bold uppercase text-[#5a6577] mb-1">
+              Observações
+            </label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Detalhes opcionais..."
+              className="w-full rounded-xl border border-[#d0d9e6] p-2.5 text-xs"
+            />
+          </div>
+
+          {modalError && (
+            <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
+              {modalError}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#e5e9f0]">
+            {editingId ? (
+              <button
+                type="button"
+                onClick={() => handleDeleteEvent(editingId)}
+                className="inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold text-red-600 hover:bg-red-50 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Excluir
+              </button>
+            ) : (
+              <div />
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(false)}
+                className="rounded-xl border border-[#d0d9e6] px-4 py-2 text-xs font-bold text-[#5a6577] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+              >
+                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                Salvar
+              </button>
+            </div>
+          </div>
+        </form>
       </AppModal>
 
       {/* =================================================================== */}
@@ -1968,102 +2015,101 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
         zIndexClass="z-[70]"
       >
         <div className="p-5 space-y-4 overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
-              <div className="flex items-center gap-2 text-sm font-bold text-[#012d63]">
-                <Send className="h-4 w-4 text-emerald-600" />
-                Enviar Grade no WhatsApp
+          <div className="flex items-center justify-between border-b border-[#e5e9f0] pb-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#012d63]">
+              <Send className="h-4 w-4 text-emerald-600" />
+              Enviar Grade no WhatsApp
+            </div>
+            <button
+              type="button"
+              onClick={() => setWaModalOpen(false)}
+              className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Resumo automático do que será enviado (WYSIWYG) */}
+          <div className="rounded-xl bg-[#f6f7f9] border border-[#d8e0ec] px-3.5 py-2.5 text-xs space-y-0.5">
+            <p className="font-bold text-[#012d63]">
+              Visão: {mode === 'week' ? `Semana (${weekLabel})` : `${MONTHS_PT[cursor.getMonth()]} ${cursor.getFullYear()}`}
+            </p>
+            <p className="text-[#5a6577]">
+              Filtros ativos: <strong className="text-[#0f1f38]">{activeFilterSummary}</strong>
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-[#8a94a6] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={waStudentSearch}
+                onChange={(e) => setWaStudentSearch(e.target.value)}
+                placeholder="Pesquisar aluno cadastrado..."
+                className="w-full rounded-xl border border-[#d0d9e6] pl-8 pr-3 py-2 text-xs"
+              />
+            </div>
+
+            {filteredWaStudents.length > 0 && (
+              <div className="rounded-xl border border-[#d8e0ec] divide-y divide-[#e5e9f0] max-h-36 overflow-y-auto">
+                {filteredWaStudents.map((st) => {
+                  const phone = st.whatsapp || st.guardian_whatsapp || '';
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => {
+                        setWaTargetPhone(formatPhoneMask(phone));
+                        setWaStudentSearch(st.full_name);
+                      }}
+                      className="w-full px-3 py-2 text-left text-xs hover:bg-[#f6f7f9] flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="font-bold text-[#012d63] truncate">{st.full_name}</span>
+                      <span className="text-[#5a6577] shrink-0">
+                        {formatPhoneMask(phone) || 'Sem WhatsApp'}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
+            )}
+
+            <div className="flex gap-2">
+              <input
+                type="tel"
+                value={waTargetPhone}
+                onChange={(e) => setWaTargetPhone(formatPhoneMask(e.target.value))}
+                placeholder="Número WhatsApp (aluno, visitante ou parceiro)"
+                className="flex-1 rounded-xl border border-[#d0d9e6] px-3 py-2 text-xs"
+              />
               <button
                 type="button"
-                onClick={() => setWaModalOpen(false)}
-                className="p-1 text-[#8a94a6] hover:text-[#012d63] cursor-pointer"
+                disabled={sendingScheduleWa || !waTargetPhone.trim()}
+                onClick={handleSendScheduleWhatsApp}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white px-4 py-2 text-xs font-bold cursor-pointer shrink-0"
               >
-                <X className="h-4 w-4" />
+                {sendingScheduleWa ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                Enviar
               </button>
             </div>
 
-            {/* Resumo automático do que será enviado (WYSIWYG) */}
-            <div className="rounded-xl bg-[#f6f7f9] border border-[#d8e0ec] px-3.5 py-2.5 text-xs space-y-0.5">
-              <p className="font-bold text-[#012d63]">
-                Visão: {mode === 'week' ? `Semana (${weekLabel})` : `${MONTHS_PT[cursor.getMonth()]} ${cursor.getFullYear()}`}
-              </p>
-              <p className="text-[#5a6577]">
-                Filtros ativos: <strong className="text-[#0f1f38]">{activeFilterSummary}</strong>
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              <div className="relative">
-                <Search className="h-3.5 w-3.5 text-[#8a94a6] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={waStudentSearch}
-                  onChange={(e) => setWaStudentSearch(e.target.value)}
-                  placeholder="Pesquisar aluno cadastrado..."
-                  className="w-full rounded-xl border border-[#d0d9e6] pl-8 pr-3 py-2 text-xs"
-                />
-              </div>
-
-              {filteredWaStudents.length > 0 && (
-                <div className="rounded-xl border border-[#d8e0ec] divide-y divide-[#e5e9f0] max-h-36 overflow-y-auto">
-                  {filteredWaStudents.map((st) => {
-                    const phone = st.whatsapp || st.guardian_whatsapp || '';
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => {
-                          setWaTargetPhone(formatPhoneMask(phone));
-                          setWaStudentSearch(st.full_name);
-                        }}
-                        className="w-full px-3 py-2 text-left text-xs hover:bg-[#f6f7f9] flex items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <span className="font-bold text-[#012d63] truncate">{st.full_name}</span>
-                        <span className="text-[#5a6577] shrink-0">
-                          {formatPhoneMask(phone) || 'Sem WhatsApp'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="flex gap-2">
-                <input
-                  type="tel"
-                  value={waTargetPhone}
-                  onChange={(e) => setWaTargetPhone(formatPhoneMask(e.target.value))}
-                  placeholder="Número WhatsApp (aluno, visitante ou parceiro)"
-                  className="flex-1 rounded-xl border border-[#d0d9e6] px-3 py-2 text-xs"
-                />
-                <button
-                  type="button"
-                  disabled={sendingScheduleWa || !waTargetPhone.trim()}
-                  onClick={handleSendScheduleWhatsApp}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white px-4 py-2 text-xs font-bold cursor-pointer shrink-0"
-                >
-                  {sendingScheduleWa ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Send className="h-3.5 w-3.5" />
-                  )}
-                  Enviar
-                </button>
-              </div>
-
-              {scheduleWaFeedback && (
-                <div
-                  className={`rounded-xl px-3 py-2 text-xs font-medium ${
-                    scheduleWaFeedback.type === 'ok'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : 'bg-red-50 text-red-700 border border-red-200'
+            {scheduleWaFeedback && (
+              <div
+                className={`rounded-xl px-3 py-2 text-xs font-medium ${scheduleWaFeedback.type === 'ok'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-red-50 text-red-700 border border-red-200'
                   }`}
-                >
-                  {scheduleWaFeedback.text}
-                </div>
-              )}
-            </div>
+              >
+                {scheduleWaFeedback.text}
+              </div>
+            )}
           </div>
+        </div>
       </AppModal>
 
       {/* Folha oculta de Impressão A4 limpa — ocultada quando o modal de Ata está aberto para não conflitar */}
@@ -2086,13 +2132,13 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
           {(mode === 'week'
             ? weekDays
             : monthDays
-                .filter((d) => d.inMonth)
-                .map((d) => ({
-                  ...d,
-                  full:
-                    WEEKDAYS_HEADER.find((h) => h.dow === d.dow)?.full ||
-                    d.date.toLocaleDateString('pt-BR'),
-                }))
+              .filter((d) => d.inMonth)
+              .map((d) => ({
+                ...d,
+                full:
+                  WEEKDAYS_HEADER.find((h) => h.dow === d.dow)?.full ||
+                  d.date.toLocaleDateString('pt-BR'),
+              }))
           ).map((day) => {
             const items = buildItemsForDay(day.dow, day.iso);
             if (items.length === 0) return null;
@@ -2119,6 +2165,12 @@ export function CalendarView({ onOpenAttendance: _onOpenAttendance }: CalendarVi
         </div>
       </div>
       )}
+      {/* Modal de Configuração de Horários de Atendimento (Visitas Presenciais /agendar) */}
+      <SchedulingSettingsModal
+        open={schedulingModalOpen}
+        onClose={() => setSchedulingModalOpen(false)}
+        teachers={teachers}
+      />
     </div>
   );
 }

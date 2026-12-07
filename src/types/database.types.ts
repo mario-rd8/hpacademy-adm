@@ -409,3 +409,35 @@ export interface MiniDashStats {
   totalEnrollments: number;
   bySubject: Array<{ code: string; count: number }>;
 }
+
+export interface SchedulingDayRule {
+  enabled: boolean;
+  start: string; // "14:00"
+  end: string; // "18:00"
+}
+
+export interface SchedulingSettings {
+  id: boolean;
+  active: boolean;
+  teacher_id: string | null;
+  duration_minutes: number;
+  buffer_minutes: number;
+  min_notice_hours: number;
+  max_days_ahead: number;
+  block_during_classes: boolean;
+  notify_whatsapp: string;
+  location_address: string;
+  maps_url: string;
+  weekly_schedule: Record<string, SchedulingDayRule>;
+  updated_at?: string;
+}
+
+export interface SchedulingBlock {
+  id: string;
+  block_date: string; // YYYY-MM-DD
+  all_day: boolean;
+  start_time: string | null;
+  end_time: string | null;
+  reason: string | null;
+  created_at?: string;
+}

@@ -787,7 +787,479 @@ async function handleTeamWhatsAppWebhook(req, res) {
   return sendJson(res, 200, { ok: true });
 }
 
+function applySchedulingCors(req, res) {
+  const origin = String(req.headers.origin || '');
+  const allowed =
+    origin === 'https://hpacademy.com.br' ||
+    origin === 'https://www.hpacademy.com.br' ||
+    origin === 'https://adm.hpacademy.com.br' ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  if (allowed) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+}
+
+function getRecifeNowParts() {
+  const now = new Date();
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
+  const dateIso = `${parts.year}-${parts.month}-${parts.day}`;
+  const hh = Number.parseInt(parts.hour || '0', 10) % 24;
+  const mm = Number.parseInt(parts.minute || '0', 10);
+  return { dateIso, minutesNow: hh * 60 + mm };
+}
+
+function addDaysIso(isoDate, delta) {
+  const [y, m, d] = isoDate.split('-').map((n) => Number.parseInt(n, 10));
+  const dt = new Date(Date.UTC(y, m - 1, d + delta, 12, 0, 0));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return { iso: `${yy}-${mm}-${dd}`, dow: dt.getUTCDay() };
+}
+
+function parseHhmmToMins(str) {
+  const [h, m] = String(str || '00:00').split(':').map((n) => Number.parseInt(n, 10) || 0);
+  return h * 60 + m;
+}
+
+function minsToHhmm(mins) {
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function rangesOverlap(aStart, aEnd, bStart, bEnd) {
+  return aStart < bEnd && bStart < aEnd;
+}
+
+const WEEKDAY_SHORT_PT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const MONTH_SHORT_PT = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+async function computePublicSchedulingData() {
+  const cfgResp = await supabaseRest('adm', 'scheduling_settings?id=eq.true&select=*&limit=1');
+  const settings = cfgResp.ok ? (await cfgResp.json())?.[0] : null;
+  if (!settings || settings.active === false) {
+    return { active: false, settings: null, days: [] };
+  }
+
+  const duration = Math.max(15, Number(settings.duration_minutes) || 45);
+  const buffer = Math.max(0, Number(settings.buffer_minutes) || 15);
+  const minNoticeMins = Math.max(0, Number(settings.min_notice_hours) || 2) * 60;
+  const maxDaysAhead = Math.min(60, Math.max(1, Number(settings.max_days_ahead) || 10));
+  const weekly = settings.weekly_schedule || {};
+
+  const { dateIso: todayIso, minutesNow } = getRecifeNowParts();
+  const endRange = addDaysIso(todayIso, maxDaysAhead).iso;
+
+  const [blocksResp, eventsResp] = await Promise.all([
+    supabaseRest(
+      'adm',
+      `scheduling_blocks?block_date=gte.${todayIso}&block_date=lte.${endRange}&select=*`
+    ),
+    supabaseRest(
+      'adm',
+      `calendar_events?event_date=gte.${todayIso}&event_date=lte.${endRange}&status=neq.cancelled&select=id,event_type,teacher_id,event_date,start_time,end_time`
+    ),
+  ]);
+
+  const blocks = blocksResp.ok ? await blocksResp.json() : [];
+  const events = eventsResp.ok ? await eventsResp.json() : [];
+
+  // Opcional: só cruza com grade de aulas se a chavinha block_during_classes estiver ligada
+  let classSchedulesByDow = new Map();
+  if (settings.block_during_classes && settings.teacher_id) {
+    const clsResp = await supabaseRest(
+      'adm',
+      `classes?teacher_id=eq.${encodeURIComponent(settings.teacher_id)}&active=eq.true&select=id`
+    );
+    const teacherClasses = clsResp.ok ? await clsResp.json() : [];
+    if (teacherClasses.length > 0) {
+      const ids = teacherClasses.map((c) => c.id).join(',');
+      const schResp = await supabaseRest(
+        'adm',
+        `class_schedules?class_id=in.(${ids})&select=weekday,start_time,end_time`
+      );
+      const schRows = schResp.ok ? await schResp.json() : [];
+      for (const r of schRows) {
+        const arr = classSchedulesByDow.get(Number(r.weekday)) || [];
+        arr.push({
+          start: parseHhmmToMins(r.start_time),
+          end: parseHhmmToMins(r.end_time),
+        });
+        classSchedulesByDow.set(Number(r.weekday), arr);
+      }
+    }
+  }
+
+  const days = [];
+  const step = duration + buffer;
+
+  for (let offset = 0; offset <= maxDaysAhead; offset++) {
+    const { iso, dow } = addDaysIso(todayIso, offset);
+    const rule = weekly[String(dow)];
+    if (!rule || !rule.enabled) continue;
+
+    const startMins = parseHhmmToMins(rule.start || '14:00');
+    const endMins = parseHhmmToMins(rule.end || '18:00');
+    if (endMins <= startMins) continue;
+
+    const dayBlocks = blocks.filter((b) => String(b.block_date).slice(0, 10) === iso);
+    const isAllDayBlocked = dayBlocks.some((b) => b.all_day);
+
+    const dayEvents = events.filter((ev) => {
+      if (String(ev.event_date).slice(0, 10) !== iso) return false;
+      if (ev.event_type === 'atendimento' || ev.event_type === 'reuniao' || ev.event_type === 'block') {
+        return true;
+      }
+      if (settings.teacher_id && ev.teacher_id === settings.teacher_id) return true;
+      return false;
+    });
+
+    const dayClasses = classSchedulesByDow.get(dow) || [];
+
+    const slots = [];
+    for (let cursor = startMins; cursor + duration <= endMins; cursor += step) {
+      const slotEnd = cursor + duration;
+      // Para hoje, omite horários que já passaram completamente
+      if (iso === todayIso && cursor <= minutesNow) {
+        continue;
+      }
+
+      let occupied = false;
+      if (isAllDayBlocked) {
+        occupied = true;
+      } else if (iso === todayIso && cursor < minutesNow + minNoticeMins) {
+        occupied = true;
+      } else if (
+        dayBlocks.some((b) => {
+          if (b.all_day) return true;
+          const bStart = parseHhmmToMins(b.start_time || '00:00');
+          const bEnd = parseHhmmToMins(b.end_time || '23:59');
+          return rangesOverlap(cursor, slotEnd, bStart, bEnd);
+        })
+      ) {
+        occupied = true;
+      } else if (
+        dayEvents.some((ev) => {
+          const evStart = parseHhmmToMins(ev.start_time);
+          const evEnd = parseHhmmToMins(ev.end_time);
+          return rangesOverlap(cursor, slotEnd, evStart, evEnd);
+        })
+      ) {
+        occupied = true;
+      } else if (
+        dayClasses.some((cl) => rangesOverlap(cursor, slotEnd, cl.start, cl.end))
+      ) {
+        occupied = true;
+      }
+
+      slots.push({
+        time: minsToHhmm(cursor),
+        endTime: minsToHhmm(slotEnd),
+        status: occupied ? 'occupied' : 'available',
+      });
+    }
+
+    if (slots.length > 0) {
+      const [, mmStr, ddStr] = iso.split('-');
+      const availableCount = slots.filter((s) => s.status === 'available').length;
+      days.push({
+        date: iso,
+        weekday: WEEKDAY_SHORT_PT[dow],
+        dayLabel: `${ddStr}/${mmStr}`,
+        monthLabel: MONTH_SHORT_PT[Number.parseInt(mmStr, 10) - 1] || '',
+        availableCount,
+        slots,
+      });
+    }
+  }
+
+  return {
+    active: true,
+    settings,
+    days,
+  };
+}
+
+async function resolveCrmStageId(kind) {
+  const stagesResp = await supabaseRest('crm', 'stages?select=id,slug,name,position&order=position.asc');
+  const stages = stagesResp.ok ? await stagesResp.json() : [];
+  if (stages.length === 0) return null;
+
+  if (kind === 'visit') {
+    const visitStage = stages.find((st) => {
+      const s = `${st.slug || ''} ${st.name || ''}`.toLowerCase();
+      return s.includes('visita') || s.includes('agendad') || s.includes('reuni');
+    });
+    return visitStage?.id || stages[1]?.id || stages[0].id;
+  }
+
+  const newStage = stages.find((st) => {
+    const s = `${st.slug || ''} ${st.name || ''}`.toLowerCase();
+    return s.includes('novo') || s.includes('new') || s.includes('entrada') || s.includes('lead');
+  });
+  return newStage?.id || stages[0].id;
+}
+
+async function upsertCrmSchedulingLead({ leadId, name, phone, interest, stageKind, extraNote }) {
+  const cleanPhone = normalizeBrPhone(phone);
+  const stageId = await resolveCrmStageId(stageKind);
+  if (!stageId) return leadId || null;
+
+  // 1. Se já temos leadId ou encontramos pelo telefone, atualiza estágio/notas
+  let targetId = leadId || null;
+  if (!targetId && cleanPhone.length >= 12) {
+    const existingResp = await supabaseRest(
+      'crm',
+      `leads?phone=eq.${encodeURIComponent(cleanPhone)}&select=id,notes&order=created_at.desc&limit=1`
+    );
+    const existing = existingResp.ok ? (await existingResp.json())?.[0] : null;
+    if (existing?.id) targetId = existing.id;
+  }
+
+  const noteLine = [interest ? `Interesse: ${interest}` : '', extraNote || '']
+    .filter(Boolean)
+    .join(' · ');
+
+  if (targetId) {
+    const patchBody = {
+      stage_id: stageId,
+      last_activity_at: new Date().toISOString(),
+    };
+    if (name) patchBody.name = name;
+    if (noteLine) patchBody.notes = noteLine;
+    await supabaseRest('crm', `leads?id=eq.${encodeURIComponent(targetId)}`, {
+      method: 'PATCH',
+      body: patchBody,
+    });
+    return targetId;
+  }
+
+  const insResp = await supabaseRest('crm', 'leads', {
+    method: 'POST',
+    prefer: 'return=representation',
+    body: [
+      {
+        name,
+        phone: cleanPhone || String(phone || '').replace(/\D/g, ''),
+        stage_id: stageId,
+        source: 'LP Agendar',
+        enrollment_status: 'pendente',
+        notes: noteLine || null,
+        last_activity_at: new Date().toISOString(),
+      },
+    ],
+  });
+  const created = insResp.ok ? (await insResp.json())?.[0] : null;
+  return created?.id || null;
+}
+
 async function handleApi(req, res, pathname) {
+  // CORS preflight e rotas públicas de Agendamento de Visitas (/api/public/scheduling/*)
+  if (pathname.startsWith('/api/public/scheduling/')) {
+    applySchedulingCors(req, res);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (pathname === '/api/public/scheduling/slots' && req.method === 'GET') {
+      const result = await computePublicSchedulingData();
+      return sendJson(res, 200, {
+        ok: true,
+        active: result.active,
+        durationMinutes: result.settings?.duration_minutes || 45,
+        locationAddress: result.settings?.location_address || 'HP Academy — Recife/PE',
+        mapsUrl: result.settings?.maps_url || '',
+        days: result.days,
+      });
+    }
+
+    if (pathname === '/api/public/scheduling/lead' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.website) {
+        // Honeypot anti-bot
+        return sendJson(res, 200, { ok: true, leadId: null });
+      }
+      const name = String(body.name || '').trim();
+      const phone = String(body.phone || '').trim();
+      const interest = String(body.interest || '').trim();
+      const cleanDigits = phone.replace(/\D/g, '');
+      if (!name || cleanDigits.length < 10) {
+        return sendJson(res, 400, { error: 'Informe seu nome completo e WhatsApp com DDD.' });
+      }
+      const leadId = await upsertCrmSchedulingLead({
+        name,
+        phone,
+        interest,
+        stageKind: 'new',
+        extraNote: 'Preencheu etapa 1 da LP /agendar',
+      });
+      return sendJson(res, 200, { ok: true, leadId });
+    }
+
+    if (pathname === '/api/public/scheduling/book' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.website) {
+        return sendJson(res, 200, { ok: true });
+      }
+      const date = String(body.date || '').trim();
+      const time = String(body.time || '').trim();
+      const name = String(body.name || '').trim();
+      const phone = String(body.phone || '').trim();
+      const interest = String(body.interest || '').trim();
+      const incomingLeadId = body.leadId ? String(body.leadId).trim() : null;
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || !name) {
+        return sendJson(res, 400, { error: 'Dados do agendamento incompletos.' });
+      }
+
+      // Revalida disponibilidade em tempo real no servidor (anti double-booking)
+      const calc = await computePublicSchedulingData();
+      if (!calc.active || !calc.settings) {
+        return sendJson(res, 503, { error: 'Agenda temporariamente indisponível.' });
+      }
+      const dayObj = calc.days.find((d) => d.date === date);
+      const slotObj = dayObj?.slots.find((s) => s.time === time);
+      if (!slotObj || slotObj.status !== 'available') {
+        return sendJson(res, 409, {
+          error: 'Este horário acabou de ser reservado. Escolha outro horário disponível.',
+        });
+      }
+
+      const dateBr = `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`;
+
+      // 1. Move (ou cria) o lead no CRM para "Visita Agendada"
+      const leadId = await upsertCrmSchedulingLead({
+        leadId: incomingLeadId,
+        name,
+        phone,
+        interest,
+        stageKind: 'visit',
+        extraNote: `Visita presencial agendada com Paulo Wendel para ${dateBr} às ${time}`,
+      });
+
+      // 2. Grava no Calendário do ADM (categoria Atendimento de Vendas)
+      const cleanPhone = normalizeBrPhone(phone);
+      const evResp = await supabaseRest('adm', 'calendar_events', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: [
+          {
+            event_type: 'atendimento',
+            title: `Atendimento — ${name}`,
+            teacher_id: calc.settings.teacher_id || null,
+            event_date: date,
+            start_time: `${slotObj.time}:00`,
+            end_time: `${slotObj.endTime}:00`,
+            status: 'scheduled',
+            lead_id: leadId || null,
+            lead_name: name,
+            lead_whatsapp: cleanPhone || phone,
+            lead_interest: interest || null,
+            notes: [
+              `WhatsApp: ${phone}`,
+              interest ? `Interesse: ${interest}` : '',
+              'Agendado via LP /agendar (Presencial com Paulo Wendel)',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          },
+        ],
+      });
+      if (!evResp.ok) {
+        const errText = await evResp.text().catch(() => '');
+        console.error('[Public Scheduling Book DB Error]', evResp.status, errText);
+        return sendJson(res, 500, { error: 'Não foi possível confirmar o agendamento. Tente novamente.' });
+      }
+      const createdEvent = (await evResp.json())?.[0] || null;
+
+      // 3. Dispara notificações no WhatsApp (best-effort)
+      const instanceName = await resolveClientWhatsAppInstance();
+      if (EVOLUTION_API_URL && EVOLUTION_API_KEY && instanceName) {
+        const addressLine = calc.settings.location_address
+          ? `📍 *Local:* ${calc.settings.location_address}`
+          : '';
+        const mapsLine = calc.settings.maps_url ? `🗺️ *Como chegar:* ${calc.settings.maps_url}` : '';
+
+        // 3a. Confirmação para o lead
+        if (cleanPhone.length >= 12) {
+          const leadMsg = [
+            `Olá, *${name}*! Tudo bem?`,
+            '',
+            `Sua visita presencial com o *Prof. Paulo Wendel* no *HP Academy* está confirmada! ✅`,
+            '',
+            `📅 *Data:* ${dateBr} (${dayObj.weekday})`,
+            `⏰ *Horário:* ${slotObj.time}`,
+            addressLine,
+            mapsLine,
+            '',
+            'Qualquer imprevisto, basta responder esta mensagem. Te esperamos lá! — *Equipe HP Academy*',
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          fetch(`${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`, {
+            method: 'POST',
+            headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ number: cleanPhone, text: leadMsg }),
+          }).catch(() => {});
+        }
+
+        // 3b. Aviso imediato para Wendel / secretaria
+        const notifyPhone = normalizeBrPhone(calc.settings.notify_whatsapp || '');
+        if (notifyPhone.length >= 12) {
+          const teamMsg = [
+            `📅 *Nova Visita Agendada (LP /agendar)*`,
+            '',
+            `👤 *Lead:* ${name}`,
+            `📱 *WhatsApp:* ${phone}`,
+            interest ? `🎯 *Interesse:* ${interest}` : '',
+            `📆 *Data/Hora:* ${dateBr} (${dayObj.weekday}) às ${slotObj.time}`,
+            '',
+            'Já registrado no Calendário do ADM e movido para *Visita Agendada* no CRM.',
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          fetch(`${EVOLUTION_API_URL}/message/sendText/${encodeURIComponent(instanceName)}`, {
+            method: 'POST',
+            headers: { apikey: EVOLUTION_API_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ number: notifyPhone, text: teamMsg }),
+          }).catch(() => {});
+        }
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        eventId: createdEvent?.id || null,
+        leadId,
+        booking: {
+          date,
+          dateBr,
+          weekday: dayObj.weekday,
+          time: slotObj.time,
+          endTime: slotObj.endTime,
+          locationAddress: calc.settings.location_address || 'HP Academy — Recife/PE',
+          mapsUrl: calc.settings.maps_url || '',
+        },
+      });
+    }
+  }
+
   if (pathname === '/api/health' && req.method === 'GET') {
     return sendJson(res, 200, { ok: true, service: 'hp-academy-adm' });
   }
