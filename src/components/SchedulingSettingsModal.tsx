@@ -15,6 +15,7 @@ import { admDb } from '../services/supabaseClient';
 import type {
   SchedulingBlock,
   SchedulingDayRule,
+  SchedulingPeriod,
   SchedulingSettings,
   Teacher,
 } from '../types/database.types';
@@ -28,14 +29,28 @@ interface SchedulingSettingsModalProps {
 }
 
 const DEFAULT_WEEKLY: Record<string, SchedulingDayRule> = {
-  '1': { enabled: true, start: '14:00', end: '18:00' },
-  '2': { enabled: true, start: '14:00', end: '18:00' },
-  '3': { enabled: true, start: '14:00', end: '18:00' },
-  '4': { enabled: true, start: '14:00', end: '18:00' },
-  '5': { enabled: true, start: '14:00', end: '18:00' },
-  '6': { enabled: true, start: '09:00', end: '12:00' },
-  '0': { enabled: false, start: '09:00', end: '12:00' },
+  '1': { enabled: true, periods: [{ start: '14:00', end: '18:00' }] },
+  '2': { enabled: true, periods: [{ start: '14:00', end: '18:00' }] },
+  '3': { enabled: true, periods: [{ start: '14:00', end: '18:00' }] },
+  '4': { enabled: true, periods: [{ start: '14:00', end: '18:00' }] },
+  '5': { enabled: true, periods: [{ start: '14:00', end: '18:00' }] },
+  '6': { enabled: true, periods: [{ start: '09:00', end: '12:00' }] },
+  '0': { enabled: false, periods: [{ start: '09:00', end: '12:00' }] },
 };
+
+function normalizeDayRule(rule?: SchedulingDayRule): { enabled: boolean; periods: SchedulingPeriod[] } {
+  if (!rule) return { enabled: false, periods: [{ start: '14:00', end: '18:00' }] };
+  if (Array.isArray(rule.periods) && rule.periods.length > 0) {
+    return {
+      enabled: Boolean(rule.enabled),
+      periods: rule.periods.map((p) => ({ start: p.start || '14:00', end: p.end || '18:00' })),
+    };
+  }
+  return {
+    enabled: Boolean(rule.enabled),
+    periods: [{ start: rule.start || '14:00', end: rule.end || '18:00' }],
+  };
+}
 
 const DAYS_ORDER = [
   { key: '1', label: 'Segunda-feira' },
@@ -109,7 +124,11 @@ export function SchedulingSettingsModal({
         setNotifyWhatsapp(formatPhoneMask(cfg.notify_whatsapp || ''));
         setLocationAddress(cfg.location_address || 'HP Academy — Recife/PE');
         setMapsUrl(cfg.maps_url || '');
-        setWeekly({ ...DEFAULT_WEEKLY, ...(cfg.weekly_schedule || {}) });
+        const mergedWeekly: Record<string, SchedulingDayRule> = {};
+        for (const { key } of DAYS_ORDER) {
+          mergedWeekly[key] = normalizeDayRule(cfg.weekly_schedule?.[key] ?? DEFAULT_WEEKLY[key]);
+        }
+        setWeekly(mergedWeekly);
       } else {
         // Sugere automaticamente Paulo Wendel se existir na lista de professores
         const wendel = teachers.find((t) => t.full_name.toLowerCase().includes('wendel'));
@@ -125,11 +144,43 @@ export function SchedulingSettingsModal({
     };
   }, [open, teachers]);
 
-  function updateDayRule(dayKey: string, patch: Partial<SchedulingDayRule>) {
-    setWeekly((prev) => ({
-      ...prev,
-      [dayKey]: { ...(prev[dayKey] || { enabled: false, start: '14:00', end: '18:00' }), ...patch },
-    }));
+  function toggleDayEnabled(dayKey: string, enabled: boolean) {
+    setWeekly((prev) => {
+      const cur = normalizeDayRule(prev[dayKey]);
+      return { ...prev, [dayKey]: { ...cur, enabled } };
+    });
+  }
+
+  function updateDayPeriod(dayKey: string, idx: number, field: 'start' | 'end', value: string) {
+    setWeekly((prev) => {
+      const cur = normalizeDayRule(prev[dayKey]);
+      const nextPeriods = cur.periods.map((p, i) => (i === idx ? { ...p, [field]: value } : p));
+      return { ...prev, [dayKey]: { ...cur, periods: nextPeriods } };
+    });
+  }
+
+  function addDayPeriod(dayKey: string) {
+    setWeekly((prev) => {
+      const cur = normalizeDayRule(prev[dayKey]);
+      const last = cur.periods[cur.periods.length - 1];
+      const nextStart = last && last.end < '13:00' ? '14:00' : '18:00';
+      const nextEnd = last && last.end < '13:00' ? '17:00' : '20:00';
+      return {
+        ...prev,
+        [dayKey]: { ...cur, enabled: true, periods: [...cur.periods, { start: nextStart, end: nextEnd }] },
+      };
+    });
+  }
+
+  function removeDayPeriod(dayKey: string, idx: number) {
+    setWeekly((prev) => {
+      const cur = normalizeDayRule(prev[dayKey]);
+      if (cur.periods.length <= 1) return prev;
+      return {
+        ...prev,
+        [dayKey]: { ...cur, periods: cur.periods.filter((_, i) => i !== idx) },
+      };
+    });
   }
 
   async function handleSaveSettings() {
@@ -309,17 +360,17 @@ export function SchedulingSettingsModal({
                 </p>
                 <div className="divide-y divide-[#e5e9f0] rounded-xl border border-[#d8e0ec] bg-white">
                   {DAYS_ORDER.map(({ key, label }) => {
-                    const rule = weekly[key] || { enabled: false, start: '14:00', end: '18:00' };
+                    const rule = normalizeDayRule(weekly[key]);
                     return (
                       <div
                         key={key}
-                        className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                        className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2"
                       >
-                        <label className="inline-flex items-center gap-2.5 text-xs font-bold text-[#0f1f38] cursor-pointer min-w-[140px]">
+                        <label className="inline-flex items-center gap-2.5 text-xs font-bold text-[#0f1f38] cursor-pointer min-w-[140px] sm:pt-1">
                           <input
                             type="checkbox"
                             checked={rule.enabled}
-                            onChange={(e) => updateDayRule(key, { enabled: e.target.checked })}
+                            onChange={(e) => toggleDayEnabled(key, e.target.checked)}
                             className="h-4 w-4 accent-[#012d63] rounded"
                           />
                           <span className={rule.enabled ? 'text-[#012d63]' : 'text-[#8a94a6]'}>
@@ -328,24 +379,49 @@ export function SchedulingSettingsModal({
                         </label>
 
                         {rule.enabled ? (
-                          <div className="flex items-center gap-2 text-xs">
-                            <span className="text-[#5a6577] font-medium">De</span>
-                            <input
-                              type="time"
-                              value={rule.start}
-                              onChange={(e) => updateDayRule(key, { start: e.target.value })}
-                              className="rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] px-2 py-1 text-xs font-bold text-[#012d63]"
-                            />
-                            <span className="text-[#5a6577] font-medium">até</span>
-                            <input
-                              type="time"
-                              value={rule.end}
-                              onChange={(e) => updateDayRule(key, { end: e.target.value })}
-                              className="rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] px-2 py-1 text-xs font-bold text-[#012d63]"
-                            />
+                          <div className="flex flex-col items-end gap-1.5">
+                            {rule.periods.map((period, idx) => (
+                              <div key={idx} className="flex items-center gap-1.5 text-xs">
+                                <span className="text-[#5a6577] font-medium">De</span>
+                                <input
+                                  type="time"
+                                  value={period.start}
+                                  onChange={(e) => updateDayPeriod(key, idx, 'start', e.target.value)}
+                                  className="rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] px-2 py-1 text-xs font-bold text-[#012d63]"
+                                />
+                                <span className="text-[#5a6577] font-medium">até</span>
+                                <input
+                                  type="time"
+                                  value={period.end}
+                                  onChange={(e) => updateDayPeriod(key, idx, 'end', e.target.value)}
+                                  className="rounded-lg border border-[#d0d9e6] bg-[#f6f7f9] px-2 py-1 text-xs font-bold text-[#012d63]"
+                                />
+                                {rule.periods.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeDayPeriod(key, idx)}
+                                    title="Remover turno"
+                                    className="p-1 rounded-md text-[#8a94a6] hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                {idx === rule.periods.length - 1 && rule.periods.length < 4 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => addDayPeriod(key)}
+                                    title="Adicionar outro turno neste dia (ex.: Manhã + Tarde)"
+                                    className="inline-flex items-center gap-0.5 rounded-lg border border-[#012d63]/30 bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white px-2 py-1 text-[10.5px] font-bold transition-colors cursor-pointer"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                    turno
+                                  </button>
+                                )}
+                              </div>
+                            ))}
                           </div>
                         ) : (
-                          <span className="text-[11px] font-semibold text-[#8a94a6]">
+                          <span className="text-[11px] font-semibold text-[#8a94a6] sm:pt-1">
                             Sem atendimento
                           </span>
                         )}

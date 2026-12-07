@@ -410,10 +410,16 @@ export interface MiniDashStats {
   bySubject: Array<{ code: string; count: number }>;
 }
 
+export interface SchedulingPeriod {
+  start: string; // "09:00"
+  end: string; // "11:00"
+}
+
 export interface SchedulingDayRule {
   enabled: boolean;
-  start: string; // "14:00"
-  end: string; // "18:00"
+  start?: string; // retrocompatibilidade
+  end?: string; // retrocompatibilidade
+  periods?: SchedulingPeriod[];
 }
 
 export interface SchedulingSettings {

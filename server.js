@@ -911,9 +911,21 @@ async function computePublicSchedulingData() {
     const rule = weekly[String(dow)];
     if (!rule || !rule.enabled) continue;
 
-    const startMins = parseHhmmToMins(rule.start || '14:00');
-    const endMins = parseHhmmToMins(rule.end || '18:00');
-    if (endMins <= startMins) continue;
+    // Suporta múltiplos turnos no mesmo dia (periods: [{ start, end }, ...]) com retrocompatibilidade
+    const rawPeriods =
+      Array.isArray(rule.periods) && rule.periods.length > 0
+        ? rule.periods
+        : [{ start: rule.start || '14:00', end: rule.end || '18:00' }];
+
+    const validPeriods = rawPeriods
+      .map((p) => ({
+        startMins: parseHhmmToMins(p.start || '14:00'),
+        endMins: parseHhmmToMins(p.end || '18:00'),
+      }))
+      .filter((p) => p.endMins > p.startMins)
+      .sort((a, b) => a.startMins - b.startMins);
+
+    if (validPeriods.length === 0) continue;
 
     const dayBlocks = blocks.filter((b) => String(b.block_date).slice(0, 10) === iso);
     const isAllDayBlocked = dayBlocks.some((b) => b.all_day);
@@ -930,46 +942,54 @@ async function computePublicSchedulingData() {
     const dayClasses = classSchedulesByDow.get(dow) || [];
 
     const slots = [];
-    for (let cursor = startMins; cursor + duration <= endMins; cursor += step) {
-      const slotEnd = cursor + duration;
-      // Para hoje, omite horários que já passaram completamente
-      if (iso === todayIso && cursor <= minutesNow) {
-        continue;
-      }
+    const seenTimes = new Set();
 
-      let occupied = false;
-      if (isAllDayBlocked) {
-        occupied = true;
-      } else if (iso === todayIso && cursor < minutesNow + minNoticeMins) {
-        occupied = true;
-      } else if (
-        dayBlocks.some((b) => {
-          if (b.all_day) return true;
-          const bStart = parseHhmmToMins(b.start_time || '00:00');
-          const bEnd = parseHhmmToMins(b.end_time || '23:59');
-          return rangesOverlap(cursor, slotEnd, bStart, bEnd);
-        })
-      ) {
-        occupied = true;
-      } else if (
-        dayEvents.some((ev) => {
-          const evStart = parseHhmmToMins(ev.start_time);
-          const evEnd = parseHhmmToMins(ev.end_time);
-          return rangesOverlap(cursor, slotEnd, evStart, evEnd);
-        })
-      ) {
-        occupied = true;
-      } else if (
-        dayClasses.some((cl) => rangesOverlap(cursor, slotEnd, cl.start, cl.end))
-      ) {
-        occupied = true;
-      }
+    for (const period of validPeriods) {
+      for (let cursor = period.startMins; cursor + duration <= period.endMins; cursor += step) {
+        const slotTime = minsToHhmm(cursor);
+        if (seenTimes.has(slotTime)) continue;
+        seenTimes.add(slotTime);
 
-      slots.push({
-        time: minsToHhmm(cursor),
-        endTime: minsToHhmm(slotEnd),
-        status: occupied ? 'occupied' : 'available',
-      });
+        const slotEnd = cursor + duration;
+        // Para hoje, omite horários que já passaram completamente
+        if (iso === todayIso && cursor <= minutesNow) {
+          continue;
+        }
+
+        let occupied = false;
+        if (isAllDayBlocked) {
+          occupied = true;
+        } else if (iso === todayIso && cursor < minutesNow + minNoticeMins) {
+          occupied = true;
+        } else if (
+          dayBlocks.some((b) => {
+            if (b.all_day) return true;
+            const bStart = parseHhmmToMins(b.start_time || '00:00');
+            const bEnd = parseHhmmToMins(b.end_time || '23:59');
+            return rangesOverlap(cursor, slotEnd, bStart, bEnd);
+          })
+        ) {
+          occupied = true;
+        } else if (
+          dayEvents.some((ev) => {
+            const evStart = parseHhmmToMins(ev.start_time);
+            const evEnd = parseHhmmToMins(ev.end_time);
+            return rangesOverlap(cursor, slotEnd, evStart, evEnd);
+          })
+        ) {
+          occupied = true;
+        } else if (
+          dayClasses.some((cl) => rangesOverlap(cursor, slotEnd, cl.start, cl.end))
+        ) {
+          occupied = true;
+        }
+
+        slots.push({
+          time: slotTime,
+          endTime: minsToHhmm(slotEnd),
+          status: occupied ? 'occupied' : 'available',
+        });
+      }
     }
 
     if (slots.length > 0) {
