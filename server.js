@@ -2253,7 +2253,7 @@ async function handleApi(req, res, pathname) {
         whatsapp_responsavel: student.guardian_whatsapp || student.whatsapp || 'Não informado',
         cursos_turmas: item.coursesSummary || 'Conforme matrícula',
         valor_mensal: item.monthlyTotalLabel || 'Conforme plano contratado',
-        dia_vencimento: String(student.due_day || 10),
+        dia_vencimento: String(student.due_day || 5),
         ano_letivo: String(academicYear || new Date().getFullYear()),
         data_hoje: todayBr,
         professor: item.teacherName || 'HP Academy',

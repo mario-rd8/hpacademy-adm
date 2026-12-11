@@ -67,7 +67,7 @@ const DEFAULT_SETTINGS: AdmSettings = {
   payment_gateway_default: 'asaas',
   pagbank_environment: 'sandbox',
   default_private_lesson_price: 150,
-  default_late_fee: 100,
+  default_late_fee: 0,
   default_academic_year: 2027,
   feedback_whatsapp: '',
   pix_charge_template:
@@ -690,7 +690,7 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             payment_gateway_default: settings.payment_gateway_default || 'asaas',
             pagbank_environment: settings.pagbank_environment || 'sandbox',
             default_private_lesson_price: Number(settings.default_private_lesson_price ?? 150),
-            default_late_fee: Number(settings.default_late_fee ?? 100),
+            default_late_fee: Number(settings.default_late_fee ?? 0),
             default_academic_year: Number(settings.default_academic_year ?? 2027),
             feedback_whatsapp: normalizePhoneToDb(settings.feedback_whatsapp || ''),
             pix_charge_template: settings.pix_charge_template,
@@ -1271,7 +1271,7 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
                 type="number"
                 step="10"
                 min="0"
-                value={settings.default_late_fee ?? 100}
+                value={settings.default_late_fee ?? 0}
                 onChange={(e) =>
                   patchSettings({
                     default_late_fee: Number.parseFloat(e.target.value) || 0,

@@ -393,52 +393,58 @@ export function TeachersView() {
     );
   }
 
-  // Modo Formulário + Cards de Aluguel
+  // Modo Formulário + Cards de Aluguel (padrão UI HP Academy)
+  const teacherInputClass =
+    'w-full rounded-xl border border-[#012d63]/40 bg-white disabled:bg-[#f6f7f9]/80 px-3.5 py-2.5 text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:outline-none transition-colors';
+
   return (
-    <div className="space-y-5">
-      <button
-        type="button"
-        onClick={() => setSelectedId(null)}
-        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5a6577] hover:text-[#012d63] cursor-pointer"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        Voltar para lista de professores
-      </button>
+    <div className="space-y-5 pb-12">
+      {/* Topo com linha azul e checkbox ATIVO */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#012d63]">
+        <button
+          type="button"
+          onClick={() => setSelectedId(null)}
+          className="inline-flex items-center gap-1.5 text-xs font-bold text-[#012d63] hover:text-[#eb5b29] cursor-pointer"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Voltar para lista de professores
+        </button>
+
+        <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0f1f38] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={form.active}
+            onChange={(e) => setForm({ ...form, active: e.target.checked })}
+            className="h-4 w-4 accent-[#012d63] rounded"
+          />
+          ATIVO
+        </label>
+      </div>
 
       <form onSubmit={handleSave} className="space-y-5">
-        {/* Status + Dados Pessoais */}
-        <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
-              Dados Pessoais
-            </span>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#0f1f38] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.active}
-                onChange={(e) => setForm({ ...form, active: e.target.checked })}
-                className="h-4 w-4 accent-[#eb5b29] rounded"
-              />
-              Ativo
-            </label>
+        {/* Nome do Professor em destaque */}
+        <div>
+          <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+            Nome do professor *
+          </label>
+          <input
+            type="text"
+            required
+            value={form.full_name}
+            onChange={(e) => setForm({ ...form, full_name: e.target.value })}
+            placeholder="Nome completo do professor"
+            className="w-full rounded-xl border border-[#012d63]/45 bg-white px-4 py-2.5 text-lg sm:text-2xl font-extrabold text-[#012d63] focus:border-[#012d63] focus:outline-none transition-colors"
+          />
+        </div>
+
+        {/* Card 1: DADOS PESSOAIS */}
+        <section className="rounded-2xl border border-[#012d63]/45 bg-white overflow-hidden">
+          <div className="bg-[#012d63] px-4 py-2 text-xs font-bold uppercase tracking-wider text-white">
+            Dados Pessoais
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Nome completo *
-              </label>
-              <input
-                type="text"
-                required
-                value={form.full_name}
-                onChange={(e) => setForm({ ...form, full_name: e.target.value })}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
-              />
-            </div>
-
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
                 WhatsApp
               </label>
               <input
@@ -446,12 +452,12 @@ export function TeachersView() {
                 value={form.whatsapp || ''}
                 onChange={(e) => setForm({ ...form, whatsapp: formatPhoneMask(e.target.value) })}
                 placeholder="(81) 99999-9999"
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+                className={teacherInputClass}
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
                 CPF
               </label>
               <input
@@ -459,133 +465,135 @@ export function TeachersView() {
                 value={form.cpf || ''}
                 onChange={(e) => setForm({ ...form, cpf: formatCpfMask(e.target.value) })}
                 placeholder="000.000.000-00"
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+                className={teacherInputClass}
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
                 E-mail
               </label>
               <input
                 type="email"
                 value={form.email || ''}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+                className={teacherInputClass}
               />
             </div>
           </div>
-        </div>
+        </section>
 
-        {/* Chave Pix (Fonte Única da Verdade — BR Code) & Banco */}
-        <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-3">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+        {/* Card 2: CHAVE PIX & DADOS BANCÁRIOS */}
+        <section className="rounded-2xl border border-[#012d63]/45 bg-white overflow-hidden">
+          <div className="bg-[#012d63] px-4 py-2 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-white">
             <QrCode className="h-4 w-4 text-[#eb5b29]" />
-            Chave Pix (Fonte Única para Cobranças ENEM / Particular)
+            Chave Pix & Dados Bancários (ENEM / Particular)
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Tipo da Chave
-              </label>
-              <select
-                value={form.pix_key_type || 'cpf'}
-                onChange={(e) => setForm({ ...form, pix_key_type: e.target.value as PixKeyType })}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
-              >
-                <option value="cpf">CPF</option>
-                <option value="cnpj">CNPJ</option>
-                <option value="phone">Telefone</option>
-                <option value="email">E-mail</option>
-                <option value="random">Aleatória</option>
-              </select>
+          <div className="p-4 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                  Tipo da Chave
+                </label>
+                <select
+                  value={form.pix_key_type || 'cpf'}
+                  onChange={(e) => setForm({ ...form, pix_key_type: e.target.value as PixKeyType })}
+                  className={teacherInputClass}
+                >
+                  <option value="cpf">CPF</option>
+                  <option value="cnpj">CNPJ</option>
+                  <option value="phone">Telefone</option>
+                  <option value="email">E-mail</option>
+                  <option value="random">Aleatória</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                  Chave Pix
+                </label>
+                <input
+                  type="text"
+                  value={form.pix_key || ''}
+                  onChange={(e) => setForm({ ...form, pix_key: e.target.value })}
+                  placeholder="Digite a chave Pix exata"
+                  className={teacherInputClass}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                  Nome no BR Code (até 25 chars, sem acento)
+                </label>
+                <input
+                  type="text"
+                  maxLength={25}
+                  value={form.pix_receiver_name || ''}
+                  onChange={(e) => setForm({ ...form, pix_receiver_name: e.target.value })}
+                  placeholder="Ex: PAULO WENDEL"
+                  className={teacherInputClass}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                  Cidade (BR Code)
+                </label>
+                <input
+                  type="text"
+                  maxLength={15}
+                  value={form.pix_city || 'RECIFE'}
+                  onChange={(e) => setForm({ ...form, pix_city: e.target.value })}
+                  className={teacherInputClass}
+                />
+              </div>
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Chave Pix
-              </label>
-              <input
-                type="text"
-                value={form.pix_key || ''}
-                onChange={(e) => setForm({ ...form, pix_key: e.target.value })}
-                placeholder="Digite a chave Pix exata"
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Nome no BR Code (até 25 chars, sem acento)
-              </label>
-              <input
-                type="text"
-                maxLength={25}
-                value={form.pix_receiver_name || ''}
-                onChange={(e) => setForm({ ...form, pix_receiver_name: e.target.value })}
-                placeholder="Ex: PAULO WENDEL"
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Cidade (BR Code)
-              </label>
-              <input
-                type="text"
-                maxLength={15}
-                value={form.pix_city || 'RECIFE'}
-                onChange={(e) => setForm({ ...form, pix_city: e.target.value })}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
-              />
+
+            <div className="pt-3 border-t border-[#e5e9f0] grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                  Banco
+                </label>
+                <input
+                  type="text"
+                  value={form.bank_name || ''}
+                  onChange={(e) => setForm({ ...form, bank_name: e.target.value })}
+                  placeholder="Ex: Nubank, Itaú"
+                  className={teacherInputClass}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                  Agência
+                </label>
+                <input
+                  type="text"
+                  value={form.bank_agency || ''}
+                  onChange={(e) => setForm({ ...form, bank_agency: e.target.value })}
+                  className={teacherInputClass}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                  Conta
+                </label>
+                <input
+                  type="text"
+                  value={form.bank_account || ''}
+                  onChange={(e) => setForm({ ...form, bank_account: e.target.value })}
+                  className={teacherInputClass}
+                />
+              </div>
             </div>
           </div>
+        </section>
 
-          <div className="pt-2 border-t border-[#e5e9f0] grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Banco
-              </label>
-              <input
-                type="text"
-                value={form.bank_name || ''}
-                onChange={(e) => setForm({ ...form, bank_name: e.target.value })}
-                placeholder="Ex: Nubank, Itaú"
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Agência
-              </label>
-              <input
-                type="text"
-                value={form.bank_agency || ''}
-                onChange={(e) => setForm({ ...form, bank_agency: e.target.value })}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
-                Conta
-              </label>
-              <input
-                type="text"
-                value={form.bank_account || ''}
-                onChange={(e) => setForm({ ...form, bank_account: e.target.value })}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Regra de Aluguel & Repasse SSA */}
-        <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+        {/* Card 3: ALUGUEL & REPASSE SSA */}
+        <section className="rounded-2xl border border-[#012d63]/45 bg-white overflow-hidden">
+          <div className="bg-[#012d63] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-white">
+            <div className="flex items-center gap-2">
               <Landmark className="h-4 w-4 text-[#eb5b29]" />
               Aluguel & Repasse SSA
             </div>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#012d63] cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-white cursor-pointer normal-case">
               <input
                 type="checkbox"
                 checked={form.is_partner_owner}
@@ -596,15 +604,15 @@ export function TeachersView() {
                     monthly_rent: e.target.checked ? 0 : 2200,
                   })
                 }
-                className="h-4 w-4 accent-[#012d63] rounded"
+                className="h-4 w-4 accent-[#eb5b29] rounded"
               />
               Sócio (isento de aluguel)
             </label>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
                 Aluguel Mensal (R$)
               </label>
               <input
@@ -614,11 +622,11 @@ export function TeachersView() {
                 disabled={form.is_partner_owner}
                 value={form.is_partner_owner ? 0 : form.monthly_rent}
                 onChange={(e) => setForm({ ...form, monthly_rent: Number(e.target.value) })}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white disabled:bg-slate-100 px-3 py-2 text-sm font-semibold text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+                className={teacherInputClass}
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
                 Dia Vencimento
               </label>
               <input
@@ -627,11 +635,11 @@ export function TeachersView() {
                 max="28"
                 value={form.rent_due_day}
                 onChange={(e) => setForm({ ...form, rent_due_day: Number(e.target.value) })}
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm font-semibold text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+                className={teacherInputClass}
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#5a6577] mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
                 Repasse SSA / Aluno (R$)
               </label>
               <input
@@ -642,25 +650,25 @@ export function TeachersView() {
                 onChange={(e) =>
                   setForm({ ...form, ssa_payout_per_student: Number(e.target.value) })
                 }
-                className="w-full rounded-xl border border-[#e5e9f0] bg-white px-3 py-2 text-sm font-semibold text-[#0f1f38] focus:border-[#012d63] focus:outline-none"
+                className={teacherInputClass}
               />
             </div>
           </div>
-        </div>
+        </section>
 
-        {/* Contrato PDF do Professor (ENEM / Particular) */}
-        <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/50 p-4 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+        {/* Card 4: CONTRATO DO PROFESSOR */}
+        <section className="rounded-2xl border border-[#012d63]/45 bg-white overflow-hidden">
+          <div className="bg-[#012d63] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-white">
+            <div className="flex items-center gap-2">
               <FileText className="h-4 w-4 text-[#eb5b29]" />
-              Contrato do Professor (PDF · ENEM / Particular)
+              Contrato do Professor (ENEM / Particular)
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 normal-case">
               <button
                 type="button"
                 disabled={loadingDefaultContract}
                 onClick={handleUseDefaultContract}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white disabled:opacity-50 px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/40 bg-white/10 hover:bg-white text-white hover:text-[#012d63] disabled:opacity-50 px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors"
               >
                 {loadingDefaultContract ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -669,7 +677,7 @@ export function TeachersView() {
                 )}
                 Usar contrato padrão
               </button>
-              <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors">
+              <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors">
                 {uploadingContract ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
@@ -685,28 +693,31 @@ export function TeachersView() {
               </label>
             </div>
           </div>
-          <p className="text-xs text-[#5a6577]">
-            {form.contract_name ? (
-              <>
-                PDF anexo opcional: <strong className="text-[#012d63]">{form.contract_name}</strong>
-              </>
-            ) : (
-              'Opcionalmente anexe um PDF ou preencha o texto digital abaixo para assinatura eletrônica.'
-            )}
-          </p>
-          <div className="pt-2 border-t border-[#e5e9f0] space-y-1.5">
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
-              Texto do Contrato Digital (Assinatura Eletrônica ENEM)
-            </label>
-            <textarea
-              rows={5}
-              value={form.contract_template || ''}
-              onChange={(e) => setForm({ ...form, contract_template: e.target.value })}
-              placeholder="Cole o texto do contrato deste professor. Você pode usar {{nome_aluno}}, {{nome_responsavel}}, {{cpf_responsavel}}, {{cursos_turmas}}, {{valor_mensal}}, {{dia_vencimento}}, {{ano_letivo}}, {{data_hoje}}."
-              className="w-full rounded-xl border border-[#d0d9e6] bg-white p-3 text-xs text-[#0f1f38] leading-relaxed focus:border-[#012d63] focus:outline-none"
-            />
+
+          <div className="p-4 space-y-2.5">
+            <p className="text-xs text-[#5a6577]">
+              {form.contract_name ? (
+                <>
+                  PDF anexo opcional: <strong className="text-[#012d63]">{form.contract_name}</strong>
+                </>
+              ) : (
+                'Opcionalmente anexe um PDF ou preencha o texto digital abaixo para assinatura eletrônica.'
+              )}
+            </p>
+            <div className="space-y-1.5">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38]">
+                Texto do Contrato Digital (Assinatura Eletrônica ENEM)
+              </label>
+              <textarea
+                rows={6}
+                value={form.contract_template || ''}
+                onChange={(e) => setForm({ ...form, contract_template: e.target.value })}
+                placeholder="Cole o texto do contrato deste professor ou clique em 'Usar contrato padrão' acima."
+                className="w-full rounded-xl border border-[#012d63]/40 bg-white p-3 text-xs text-[#0f1f38] leading-relaxed focus:border-[#012d63] focus:outline-none"
+              />
+            </div>
           </div>
-        </div>
+        </section>
 
         {feedback && (
           <div
@@ -721,22 +732,24 @@ export function TeachersView() {
           </div>
         )}
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#eb5b29] hover:bg-[#d44d1f] text-white font-semibold py-3 text-sm shadow-md shadow-[#eb5b29]/20 disabled:opacity-60 transition-all cursor-pointer"
-        >
-          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          {selectedId === 'new' ? 'Cadastrar Professor' : 'Salvar Alterações'}
-        </button>
+        <div className="pt-2 flex justify-center">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center justify-center gap-2 rounded-full bg-[#012d63] hover:bg-[#001f47] text-white font-bold uppercase tracking-wider px-9 py-2.5 text-xs disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            {selectedId === 'new' ? 'Cadastrar Professor' : 'Salvar Alterações'}
+          </button>
+        </div>
       </form>
 
-      {/* Cards de Aluguel Mês a Mês (JAN–DEZ) — apenas após salvo e quando aluguel > 0 */}
+      {/* Cards de Aluguel Mês a Mês (JAN–DEZ) — apenas após salvo */}
       {selectedId !== 'new' && (
-        <section className="pt-4 border-t border-[#e5e9f0] space-y-3">
+        <section className="rounded-2xl border border-[#012d63]/45 bg-white p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#012d63]">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#012d63]">
                 Acompanhamento de Aluguel (Caixa HP)
               </h3>
               <p className="text-[11px] text-[#5a6577]">
@@ -746,7 +759,7 @@ export function TeachersView() {
             <select
               value={academicYear}
               onChange={(e) => setAcademicYear(Number(e.target.value))}
-              className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-2.5 py-1 text-xs font-bold text-[#012d63]"
+              className="rounded-lg border border-[#012d63]/40 bg-white px-2.5 py-1 text-xs font-bold text-[#012d63]"
             >
               {[academicYear - 1, academicYear, academicYear + 1].map((y) => (
                 <option key={y} value={y}>

@@ -261,7 +261,7 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
   const studentLateFee = useMemo(() => {
     if (!selectedStudent) return 0;
     const v = selectedStudent.late_fee_amount;
-    return v != null && Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 100;
+    return v != null && Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0;
   }, [selectedStudent]);
 
   // Separação progressiva: o aluno tem SSA (Caixa HP)? Tem ENEM/Professor? Tem Particular?

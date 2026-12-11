@@ -145,8 +145,8 @@ export function StudentEnrollmentForm({
   const [guardianEmail, setGuardianEmail] = useState('');
 
   const [format, setFormat] = useState<ClassFormat>('presencial');
-  const [dueDay, setDueDay] = useState<number>(10);
-  const [lateFeeAmount, setLateFeeAmount] = useState<number>(100);
+  const [dueDay, setDueDay] = useState<number>(5);
+  const [lateFeeAmount, setLateFeeAmount] = useState<number>(0);
   const [enrolledAt, setEnrolledAt] = useState<string>(new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [active, setActive] = useState(true);
@@ -309,7 +309,7 @@ export function StudentEnrollmentForm({
       setGuardianEmail(s.guardian_email || '');
       setFormat(s.format);
       setDueDay(s.due_day);
-      setLateFeeAmount(s.late_fee_amount != null ? Number(s.late_fee_amount) : 100);
+      setLateFeeAmount(s.late_fee_amount != null ? Number(s.late_fee_amount) : 0);
       setEnrolledAt(s.enrolled_at);
       setNotes(s.notes || '');
       setActive(s.active);
@@ -365,7 +365,7 @@ export function StudentEnrollmentForm({
         setGuardianWhatsapp(formatPhoneMask(prefillReservation.guardian_whatsapp || ''));
         setGuardianCpf(formatCpfMask(prefillReservation.guardian_cpf || ''));
         setGuardianEmail(prefillReservation.guardian_email || '');
-        setDueDay(prefillReservation.due_day || 10);
+        setDueDay(prefillReservation.due_day || 5);
         setNotes(prefillReservation.notes || '');
         setAvatarUrl(null);
 
@@ -1131,19 +1131,6 @@ export function StudentEnrollmentForm({
     }
   }
 
-  // Nível Pedagógico e Apostila agora obedecem estritamente ao modo EDITAR
-  function handleLevelChange(val: string) {
-    if (!isEditing) return;
-    setPedagogicalLevel(val === '' ? '' : Number(val));
-    setFormDirty(true);
-  }
-
-  function handleToggleHandout() {
-    if (!isEditing) return;
-    setReceivedHandout((prev) => !prev);
-    setFormDirty(true);
-  }
-
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-sm text-[#5a6577] gap-2">
@@ -1166,7 +1153,6 @@ export function StudentEnrollmentForm({
       return { id: enr.id, label, cards };
     });
 
-  const evalCount = EVAL_CODES.filter((c) => evaluations[c]).length;
   const contractOverallStatus: 'signed' | 'pending' | 'none' =
     studentContracts.length === 0
       ? 'none'
@@ -1174,13 +1160,13 @@ export function StudentEnrollmentForm({
         ? 'signed'
         : 'pending';
   const inputClass =
-    'w-full rounded-xl border border-[#e5e9f0] bg-[#f6f7f9] disabled:bg-[#f6f7f9]/70 disabled:text-[#0f1f38] px-3 py-2 text-xs sm:text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:bg-white focus:outline-none transition-colors';
+    'w-full rounded-xl border border-[#012d63]/40 bg-white disabled:bg-[#f6f7f9]/80 disabled:text-[#0f1f38] px-3.5 py-2.5 text-sm font-medium text-[#0f1f38] focus:border-[#012d63] focus:outline-none transition-colors';
 
   return (
-    <div className="space-y-4 pb-16">
-      {/* Topo: Voltar + Matrícula ID + Ano Letivo + Ativo */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e5e9f0]">
-        <div className="flex items-center gap-2.5">
+    <div className="space-y-5 pb-16">
+      {/* Topo: Voltar + Matrícula ID + Contrato + Ano Letivo + Ativo */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#012d63]">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={() => {
@@ -1190,27 +1176,27 @@ export function StudentEnrollmentForm({
                 onBack();
               }
             }}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-[#5a6577] hover:text-[#012d63] cursor-pointer"
+            className="inline-flex items-center gap-1 text-xs font-bold text-[#012d63] hover:text-[#eb5b29] cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
             Voltar
           </button>
           {savedStudent && (
             <>
-              <span className="rounded-lg bg-[#012d63]/8 px-2.5 py-0.5 text-[11px] font-bold text-[#012d63]">
+              <span className="rounded-lg bg-[#012d63]/10 px-2.5 py-1 text-[11px] font-bold text-[#012d63]">
                 Matrícula #{savedStudent.registration_number}
               </span>
               <span
-                className={`rounded-lg px-2.5 py-0.5 text-[11px] font-bold border ${
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border ${
                   contractOverallStatus === 'signed'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
                     : contractOverallStatus === 'pending'
-                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      ? 'bg-amber-50 border-amber-300 text-amber-800'
                       : 'bg-slate-100 border-slate-200 text-slate-600'
                 }`}
               >
                 {contractOverallStatus === 'signed'
-                  ? 'Contrato Assinado ✅'
+                  ? 'Contrato Assinado'
                   : contractOverallStatus === 'pending'
                     ? 'Contrato Aguardando'
                     : 'Sem Contrato'}
@@ -1220,12 +1206,12 @@ export function StudentEnrollmentForm({
         </div>
 
         <div className="flex items-center gap-3">
-          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
+          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#0f1f38]">
             Ano Letivo:
             <select
               value={academicYear}
               onChange={(e) => setAcademicYear(Number(e.target.value))}
-              className="rounded-lg border border-[#012d63]/30 bg-white px-2.5 py-1 text-xs font-extrabold text-[#012d63]"
+              className="rounded-lg border border-[#012d63]/40 bg-white px-2.5 py-1 text-xs font-extrabold text-[#012d63]"
             >
               {Array.from(
                 new Set([
@@ -1252,7 +1238,7 @@ export function StudentEnrollmentForm({
               disabled={!isEditing}
               checked={active}
               onChange={(e) => handleToggleActiveCheckbox(e.target.checked)}
-              className="h-4 w-4 accent-[#eb5b29] rounded"
+              className="h-4 w-4 accent-[#012d63] rounded"
             />
             ATIVO
           </label>
@@ -1268,16 +1254,16 @@ export function StudentEnrollmentForm({
         onChange={() => {
           if (isEditing) setFormDirty(true);
         }}
-        className="space-y-4"
+        className="space-y-5"
       >
-        {/* Foto + Dados Pessoais */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
-          <div className="sm:col-span-3 flex flex-col items-center gap-1.5">
-            <div className="relative h-20 w-20 rounded-2xl bg-[#012d63]/8 border border-[#e5e9f0] overflow-hidden flex items-center justify-center">
+        {/* Cabeçalho: Foto + Nome do Aluno em destaque */}
+        <div className="flex flex-col sm:flex-row items-center sm:items-end gap-4">
+          <div className="flex flex-col items-center gap-1.5 shrink-0">
+            <div className="relative h-20 w-20 rounded-2xl bg-[#eef2f7] border border-[#d0d9e6] overflow-hidden flex items-center justify-center">
               {avatarPreview ? (
                 <img src={avatarPreview} alt={fullName} className="h-full w-full object-cover" />
               ) : (
-                <User className="h-8 w-8 text-[#012d63]/50" />
+                <User className="h-9 w-9 text-[#012d63]/60" />
               )}
               {(uploadingPhoto || fetchingWaPhoto) && (
                 <div className="absolute inset-0 bg-white/80 flex items-center justify-center">
@@ -1286,8 +1272,8 @@ export function StudentEnrollmentForm({
               )}
             </div>
             {isEditing && (
-              <div className="flex flex-wrap items-center justify-center gap-1">
-                <label className="inline-flex items-center gap-1 rounded-lg border border-[#e5e9f0] bg-white px-2 py-1 text-[10.5px] font-semibold text-[#012d63] hover:bg-[#f6f7f9] cursor-pointer">
+              <div className="flex items-center justify-center gap-1">
+                <label className="inline-flex items-center gap-1 rounded-lg border border-[#d0d9e6] bg-white px-2 py-0.5 text-[10px] font-bold text-[#012d63] hover:bg-[#f6f7f9] cursor-pointer">
                   <Camera className="h-3 w-3" />
                   Foto
                   <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
@@ -1297,7 +1283,7 @@ export function StudentEnrollmentForm({
                   disabled={fetchingWaPhoto || !whatsapp.trim()}
                   onClick={handleFetchWhatsAppPhoto}
                   title="Puxar foto de perfil do WhatsApp do aluno"
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 px-2 py-0.5 text-[10px] font-bold text-emerald-700 cursor-pointer"
                 >
                   <MessageCircle className="h-3 w-3" />
                   WhatsApp
@@ -1306,24 +1292,31 @@ export function StudentEnrollmentForm({
             )}
           </div>
 
-          <div className="sm:col-span-9 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div className="sm:col-span-2">
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                Nome do aluno *
-              </label>
-              <input
-                type="text"
-                required
-                disabled={!isEditing}
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                className={inputClass}
-              />
-            </div>
+          <div className="flex-1 w-full">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+              Nome do aluno *
+            </label>
+            <input
+              type="text"
+              required
+              disabled={!isEditing}
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Nome completo do aluno"
+              className="w-full rounded-xl border border-[#012d63]/45 bg-white disabled:bg-[#f6f7f9]/60 px-4 py-2.5 text-lg sm:text-2xl font-extrabold text-[#012d63] focus:border-[#012d63] focus:outline-none transition-colors"
+            />
+          </div>
+        </div>
 
+        {/* Card 1: ALUNO(A) */}
+        <section className="rounded-2xl border border-[#012d63]/45 bg-white overflow-hidden">
+          <div className="bg-[#012d63] px-4 py-2 text-xs font-bold uppercase tracking-wider text-white">
+            Aluno(a)
+          </div>
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-                WhatsApp do aluno
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                WhatsApp *
               </label>
               <input
                 type="tel"
@@ -1336,7 +1329,7 @@ export function StudentEnrollmentForm({
             </div>
 
             <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
                 Nascimento
               </label>
               <input
@@ -1347,114 +1340,119 @@ export function StudentEnrollmentForm({
                 className={inputClass}
               />
             </div>
-          </div>
-        </div>
 
-        {/* Escola de origem (com criação rápida) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-              Escola de origem
-            </label>
-            <select
-              disabled={!isEditing}
-              value={schoolId}
-              onChange={(e) => setSchoolId(e.target.value)}
-              className={inputClass}
-            >
-              <option value="">Selecione a escola</option>
-              {schools.map((sc) => (
-                <option key={sc.id} value={sc.id}>
-                  {sc.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          {isEditing && (
             <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                Escola de origem
+              </label>
+              <select
+                disabled={!isEditing}
+                value={schoolId}
+                onChange={(e) => setSchoolId(e.target.value)}
+                className={inputClass}
+              >
+                <option value="">Selecione a escola</option>
+                {schools.map((sc) => (
+                  <option key={sc.id} value={sc.id}>
+                    {sc.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
                 Ou cadastrar nova escola
               </label>
               <div className="flex gap-1.5">
                 <input
                   type="text"
+                  disabled={!isEditing}
                   value={newSchoolName}
                   onChange={(e) => setNewSchoolName(e.target.value)}
-                  placeholder="Nome da escola..."
+                  placeholder="Nome da nova escola..."
                   className={inputClass}
                 />
-                <button
-                  type="button"
-                  disabled={creatingSchool || !newSchoolName.trim()}
-                  onClick={handleCreateSchool}
-                  className="shrink-0 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white px-3 text-xs font-bold cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
+                {isEditing && (
+                  <button
+                    type="button"
+                    disabled={creatingSchool || !newSchoolName.trim()}
+                    onClick={handleCreateSchool}
+                    className="shrink-0 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-40 text-white px-3 text-xs font-bold cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        </section>
 
-        {/* Responsável Financeiro */}
-        <div className="rounded-2xl border border-[#e5e9f0] bg-[#f6f7f9]/40 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-              Responsável financeiro
-            </label>
-            <input
-              type="text"
-              disabled={!isEditing}
-              value={guardianName}
-              onChange={(e) => setGuardianName(e.target.value)}
-              className={inputClass}
-            />
+        {/* Card 2: RESPONSÁVEL FINANCEIRO */}
+        <section className="rounded-2xl border border-[#012d63]/45 bg-white overflow-hidden">
+          <div className="bg-[#012d63] px-4 py-2 text-xs font-bold uppercase tracking-wider text-white">
+            Responsável Financeiro
           </div>
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-              WhatsApp resp. fin.
-            </label>
-            <input
-              type="tel"
-              disabled={!isEditing}
-              value={guardianWhatsapp}
-              onChange={(e) => setGuardianWhatsapp(formatPhoneMask(e.target.value))}
-              placeholder="(81) 99999-9999"
-              className={inputClass}
-            />
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                Nome *
+              </label>
+              <input
+                type="text"
+                disabled={!isEditing}
+                value={guardianName}
+                onChange={(e) => setGuardianName(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                WhatsApp *
+              </label>
+              <input
+                type="tel"
+                disabled={!isEditing}
+                value={guardianWhatsapp}
+                onChange={(e) => setGuardianWhatsapp(formatPhoneMask(e.target.value))}
+                placeholder="(81) 99999-9999"
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                CPF *
+              </label>
+              <input
+                type="text"
+                disabled={!isEditing}
+                value={guardianCpf}
+                onChange={(e) => setGuardianCpf(formatCpfMask(e.target.value))}
+                placeholder="000.000.000-00"
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+                E-mail *
+              </label>
+              <input
+                type="email"
+                disabled={!isEditing}
+                value={guardianEmail}
+                onChange={(e) => setGuardianEmail(e.target.value)}
+                className={inputClass}
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-              CPF resp. fin.
-            </label>
-            <input
-              type="text"
-              disabled={!isEditing}
-              value={guardianCpf}
-              onChange={(e) => setGuardianCpf(formatCpfMask(e.target.value))}
-              placeholder="000.000.000-00"
-              className={inputClass}
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-              E-mail resp. fin.
-            </label>
-            <input
-              type="email"
-              disabled={!isEditing}
-              value={guardianEmail}
-              onChange={(e) => setGuardianEmail(e.target.value)}
-              className={inputClass}
-            />
-          </div>
-        </div>
+        </section>
 
-        {/* Seleção de Turmas Híbrida (Cursos Dinâmicos — sem Particular) */}
-        <div className="hp-card p-4 space-y-3">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
-            Seleção de Cursos e Turmas (Suporta Híbrido)
-          </p>
+        {/* Card 3: SELEÇÃO DE CURSOS E TURMAS */}
+        <section className="rounded-2xl border border-[#012d63]/45 bg-white overflow-hidden">
+          <div className="bg-[#012d63] px-4 py-2 text-xs font-bold uppercase tracking-wider text-white">
+            Seleção de Cursos e Turmas
+          </div>
+          <div className="p-4 space-y-3">
 
           {(programCourses.length > 0
             ? programCourses
@@ -1615,12 +1613,13 @@ export function StudentEnrollmentForm({
               </div>
             </div>
           )}
-        </div>
+          </div>
+        </section>
 
         {/* Formato, Vencimento, Acréscimo Pós-Vencimento, Data da Matrícula */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
               Formato
             </label>
             <select
@@ -1635,8 +1634,8 @@ export function StudentEnrollmentForm({
             </select>
           </div>
           <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
-              Dia Vencimento
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
+              Dia de Vencimento
             </label>
             <input
               type="number"
@@ -1649,7 +1648,7 @@ export function StudentEnrollmentForm({
             />
           </div>
           <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
               Após Venc. (+R$)
             </label>
             <input
@@ -1664,7 +1663,7 @@ export function StudentEnrollmentForm({
             />
           </div>
           <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
               Data da Matrícula
             </label>
             <input
@@ -1678,86 +1677,16 @@ export function StudentEnrollmentForm({
         </div>
 
         <div>
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-[#5a6577] mb-1">
+          <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0f1f38] mb-1">
             Observações
           </label>
           <textarea
-            rows={2}
+            rows={3}
             disabled={!isEditing}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             className={inputClass}
           />
-        </div>
-
-        {/* Avaliação Pedagógica (AV1, AV2, AV3) */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-[#012d63]">Avaliação pedagógica:</span>
-          {EVAL_CODES.map((code) => {
-            const checked = evaluations[code];
-            return (
-              <button
-                key={code}
-                type="button"
-                disabled={!isEditing}
-                onClick={() => setEvaluations((prev) => ({ ...prev, [code]: !prev[code] }))}
-                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold border transition-all ${checked
-                  ? 'bg-emerald-500 text-white border-emerald-600'
-                  : 'bg-white text-[#5a6577] border-[#e5e9f0]'
-                  } ${isEditing ? 'cursor-pointer' : 'cursor-default'}`}
-              >
-                {checked && <Check className="h-3 w-3" />}
-                {code}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Barra Pedagógica & Operacional (sujeita ao modo EDITAR) */}
-        <div className="pt-3 border-t border-[#e5e9f0] flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-          {savedStudent && (
-            <>
-              <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
-                Presença{' '}
-                <strong className="text-emerald-600 ml-1">{attendanceSummary.present}</strong>
-              </span>
-              <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
-                Ausências <strong className="text-red-600 ml-1">{attendanceSummary.absent}</strong>
-              </span>
-            </>
-          )}
-          <label className="inline-flex items-center gap-1 rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
-            Nível Pedagógico
-            <select
-              disabled={!isEditing}
-              value={pedagogicalLevel}
-              onChange={(e) => handleLevelChange(e.target.value)}
-              className="bg-transparent font-bold text-[#012d63] focus:outline-none disabled:cursor-default cursor-pointer"
-            >
-              <option value="">—</option>
-              <option value="1">1</option>
-              <option value="2">2</option>
-              <option value="3">3</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            disabled={!isEditing}
-            onClick={handleToggleHandout}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors ${receivedHandout
-              ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-              : 'bg-[#f6f7f9] border-[#e5e9f0] text-[#5a6577]'
-              } ${isEditing ? 'cursor-pointer' : 'cursor-default opacity-90'}`}
-          >
-            Recebeu apostila
-            <span
-              className={`h-3 w-3 rounded-full border ${receivedHandout ? 'bg-emerald-500 border-emerald-600' : 'bg-white border-slate-300'
-                }`}
-            />
-          </button>
-          <span className="rounded-full bg-[#f6f7f9] border border-[#e5e9f0] px-2.5 py-1 text-[#0f1f38]">
-            Avaliações <strong className="text-[#012d63] ml-1">{evalCount}</strong>
-          </span>
         </div>
 
         {feedback && (
@@ -1796,15 +1725,15 @@ export function StudentEnrollmentForm({
         )}
       </form>
 
-      {/* Acompanhamento Financeiro — 1 linha de 13 colunas (MAT + JAN..DEZ) + Aulas Particulares */}
+      {/* Acompanhamento Financeiro — 12 colunas (MAT + FEV..DEZ) + Aulas Particulares + Emitir Cobrança */}
       {savedStudent &&
         (ssaCards.length > 0 || partnerBlocks.length > 0 || privateCharges.length > 0) && (
-          <section className="hp-card p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
+          <section className="rounded-2xl border border-[#012d63]/45 bg-white p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#012d63]">
                 Acompanhamento Financeiro ({academicYear})
               </h3>
-              <span className="text-[10px] text-[#8a94a6]">
+              <span className="text-[10.5px] text-[#8a94a6]">
                 Clique no card para editar valor ou confirmar pagamento
               </span>
             </div>
@@ -1875,12 +1804,23 @@ export function StudentEnrollmentForm({
                 </div>
               </div>
             )}
+
+            <div className="pt-2 flex justify-center">
+              <button
+                type="button"
+                onClick={() => onEmitBilling(savedStudent.id)}
+                className="inline-flex items-center gap-2 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-7 py-2.5 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+              >
+                <Receipt className="h-3.5 w-3.5" />
+                Emitir Cobrança
+              </button>
+            </div>
           </section>
         )}
 
       {/* Status dos Contratos Digitais (Assinatura Eletrônica) — sempre visível na ficha do aluno salvo */}
       {savedStudent && (
-        <section className="hp-card p-4 space-y-2.5">
+        <section className="rounded-2xl border border-[#d8e0ec] bg-white p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#012d63]">
               Contratos Digitais ({studentContracts.length})
@@ -1971,49 +1911,44 @@ export function StudentEnrollmentForm({
             })}
           </div>
           )}
-        </section>
-      )}
 
-      {/* Última Seção da Página: Linha 1 (Enviar Contrato + Emitir Cobrança à esquerda) | Linha 2 (Editar/Salvar centralizado) */}
-      <div className="pt-4 border-t border-[#d8e0ec] space-y-4">
-        {savedStudent && (
-          <div className="flex flex-wrap items-center justify-start gap-2.5">
-            <button
-              type="button"
-              onClick={handleDownloadStudentPdf}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#d0d9e6] bg-white hover:border-[#012d63] text-[#012d63] px-4 py-2.5 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
-            >
-              <FileDown className="h-3.5 w-3.5 text-[#eb5b29]" />
-              Baixar PDF
-            </button>
+          <div className="pt-2 flex justify-center">
             <button
               type="button"
               onClick={() => setContractModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white px-4 py-2.5 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-full border border-[#012d63] bg-white hover:bg-[#012d63] text-[#012d63] hover:text-white px-7 py-2 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
             >
               <FileText className="h-3.5 w-3.5" />
               Enviar Contrato
             </button>
+          </div>
+        </section>
+      )}
+
+      {/* Rodapé limpo: Download da ficha em PDF (esquerda) + Editar/Salvar Cadastro (centralizado) */}
+      <div className="pt-4 border-t border-[#e5e9f0] flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="sm:w-1/3 flex justify-start">
+          {savedStudent && (
             <button
               type="button"
-              onClick={() => onEmitBilling(savedStudent.id)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#eb5b29] hover:bg-[#d44d1f] text-white px-5 py-2.5 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
+              onClick={handleDownloadStudentPdf}
+              className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#012d63] underline underline-offset-4 hover:text-[#eb5b29] transition-colors cursor-pointer"
             >
-              <Receipt className="h-3.5 w-3.5" />
-              Emitir Cobrança
+              <FileDown className="h-3.5 w-3.5" />
+              Download da Ficha em PDF
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
-        <div className="pt-4 border-t border-[#e5e9f0] flex items-center justify-center">
+        <div className="sm:w-1/3 flex justify-center">
           {savedStudent && !isEditing && (
             <button
               type="button"
               onClick={() => setIsEditing(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#012d63] bg-white text-[#012d63] hover:bg-[#012d63] hover:text-white px-8 py-2.5 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-full bg-[#012d63] hover:bg-[#001f47] text-white px-8 py-2.5 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
             >
               <Edit3 className="h-3.5 w-3.5" />
-              Editar
+              Editar Cadastro
             </button>
           )}
           {isEditing && (
@@ -2021,13 +1956,15 @@ export function StudentEnrollmentForm({
               type="submit"
               form="student-enrollment-form"
               disabled={saving}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-8 py-2.5 text-xs font-bold uppercase tracking-wide disabled:opacity-60 transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 rounded-full bg-[#012d63] hover:bg-[#001f47] text-white px-8 py-2.5 text-xs font-bold uppercase tracking-wider disabled:opacity-60 transition-colors cursor-pointer"
             >
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
               Salvar Alterações
             </button>
           )}
         </div>
+
+        <div className="hidden sm:block sm:w-1/3" />
       </div>
 
       {/* Mini-modal para editar valor manualmente / confirmar pagamento do card */}
