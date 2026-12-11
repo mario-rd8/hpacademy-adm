@@ -15,6 +15,8 @@ export interface SelectedCourseInput {
   teacherId: string | null;
   modality: Modality;
   discountPct: number;
+  customEnrollmentFee?: number | null;
+  customNetMonthlyFee?: number | null;
 }
 
 export interface PricedCourseLine extends SelectedCourseInput {
@@ -63,7 +65,11 @@ export function calculateSelectionPricing(
     const course = courseMap.get(sel.courseId);
     const subjectId = course?.subject_id ?? '';
     const baseMonthlyFee = Number(course?.monthly_fee ?? 0);
-    const enrollmentFee = Number(course?.enrollment_fee ?? 0);
+    const defaultEnrollmentFee = Number(course?.enrollment_fee ?? 0);
+    const enrollmentFee =
+      sel.customEnrollmentFee != null && Number.isFinite(Number(sel.customEnrollmentFee))
+        ? roundMoney(Math.max(0, Number(sel.customEnrollmentFee)))
+        : defaultEnrollmentFee;
     const maxDiscountPct = Number(course?.max_discount_pct ?? 20);
 
     const group = modalityToComboGroup(sel.modality);
@@ -83,9 +89,18 @@ export function calculateSelectionPricing(
       }
     }
 
-    const clampedPct = Math.min(100, Math.max(0, Number(sel.discountPct) || 0));
-    const discountAmount = roundMoney((comboMonthlyFee * clampedPct) / 100);
-    const netMonthlyFee = roundMoney(Math.max(0, comboMonthlyFee - discountAmount));
+    let clampedPct = Math.min(100, Math.max(0, Number(sel.discountPct) || 0));
+    let discountAmount = roundMoney((comboMonthlyFee * clampedPct) / 100);
+    let netMonthlyFee = roundMoney(Math.max(0, comboMonthlyFee - discountAmount));
+
+    if (sel.customNetMonthlyFee != null && Number.isFinite(Number(sel.customNetMonthlyFee))) {
+      netMonthlyFee = roundMoney(Math.max(0, Number(sel.customNetMonthlyFee)));
+      discountAmount = roundMoney(Math.max(0, comboMonthlyFee - netMonthlyFee));
+      clampedPct =
+        comboMonthlyFee > 0
+          ? roundMoney(Math.min(100, Math.max(0, (discountAmount / comboMonthlyFee) * 100)))
+          : 0;
+    }
 
     return {
       ...sel,
@@ -109,18 +124,24 @@ function buildDueDate(year: number, month: number, dueDay: number): string {
 }
 
 /**
- * Determina o mês inicial de cobrança (1..12) com base na data da matrícula.
- * - Se enrolledAt for de ano anterior ao academicYear -> começa em Janeiro (1).
- * - Se enrolledAt for do mesmo academicYear -> começa no mês da matrícula (meses anteriores = not_applicable).
+ * Meses de cobrança do ano letivo:
+ * 0 = MAT (Taxa de Matrícula — substitui Janeiro) + 2..12 = FEV a DEZ (12 parcelas no total).
+ */
+export const ACADEMIC_BILLING_MONTHS = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+
+/**
+ * Determina o mês inicial de cobrança de mensalidade (2..12) com base na data da matrícula.
+ * - Se enrolledAt for de ano anterior ao academicYear (ou janeiro do mesmo ano) -> começa em Fevereiro (2).
+ * - Se enrolledAt for de Fev..Dez do mesmo academicYear -> começa no mês da matrícula (meses anteriores = not_applicable).
  * - Nota: MAT (reference_month = 0) é SEMPRE cobrado, mesmo entrando em meses posteriores.
  */
 function getStartMonthForYear(enrolledAt: string, academicYear: number): number {
   const parts = enrolledAt.split('-').map(Number);
-  if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return 1;
+  if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return 2;
   const [y, m] = parts;
-  if (y < academicYear) return 1;
+  if (y < academicYear) return 2;
   if (y > academicYear) return 13;
-  return Math.min(12, Math.max(1, m));
+  return Math.min(12, Math.max(2, m));
 }
 
 /**
@@ -147,8 +168,26 @@ export async function syncStudentInstallments(params: {
   const existing = (existingRows ?? []) as Installment[];
   const startMonth = getStartMonthForYear(enrolledAt, academicYear);
 
+  // Cancela eventuais parcelas antigas de Janeiro (mês 1) ainda não pagas/isentas,
+  // pois a Taxa de Matrícula (MAT = 0) substitui Janeiro (12 parcelas: MAT + FEV..DEZ).
+  const legacyJanIds = existing
+    .filter(
+      (r) =>
+        r.reference_month === 1 &&
+        r.status !== 'paid' &&
+        r.status !== 'waived' &&
+        r.status !== 'cancelled'
+    )
+    .map((r) => r.id);
+  if (legacyJanIds.length > 0) {
+    await admDb()
+      .from('installments')
+      .update({ status: 'cancelled' })
+      .in('id', legacyJanIds);
+  }
+
   // ---------------------------------------------------------------------------
-  // 1. BLOCO SSA (consolidado: 1 bloco único MAT + JAN..DEZ por aluno/ano)
+  // 1. BLOCO SSA (consolidado: 1 bloco único MAT + FEV..DEZ por aluno/ano)
   // ---------------------------------------------------------------------------
   const ssaEnrollments = activeEnrollments.filter(
     (e) => modalityToBillingScope(e.modality) === 'SSA' && e.status === 'active'
@@ -164,12 +203,12 @@ export async function syncStudentInstallments(params: {
     const ssaNetMonthly = roundMoney(
       ssaEnrollments.reduce((acc, e) => acc + Number(e.net_monthly_fee), 0)
     );
-    // Taxa de matrícula única do bloco SSA (maior taxa entre as matérias SSA escolhidas)
+    // Taxa de matrícula consolidada do SSA = SOMA da matrícula de cada matéria SSA contratada
     const ssaEnrollmentFee = roundMoney(
-      Math.max(...ssaEnrollments.map((e) => Number(e.enrollment_fee) || 0), 0)
+      ssaEnrollments.reduce((acc, e) => acc + (Number(e.enrollment_fee) || 0), 0)
     );
 
-    for (let m = 0; m <= 12; m++) {
+    for (const m of ACADEMIC_BILLING_MONTHS) {
       const kind = m === 0 ? 'enrollment_fee' : 'tuition';
       const found = existing.find(
         (r) => r.billing_scope === 'SSA' && r.reference_month === m && r.kind === kind
@@ -257,7 +296,7 @@ export async function syncStudentInstallments(params: {
   }
 
   // ---------------------------------------------------------------------------
-  // 2. BLOCOS ENEM / PARTICULAR (1 bloco independente MAT + JAN..DEZ por matéria)
+  // 2. BLOCOS ENEM / PARTICULAR (1 bloco independente MAT + FEV..DEZ por matéria)
   // ---------------------------------------------------------------------------
   const partnerEnrollments = activeEnrollments.filter(
     (e) => modalityToBillingScope(e.modality) !== 'SSA' && e.status === 'active'
@@ -267,7 +306,7 @@ export async function syncStudentInstallments(params: {
     const scope = modalityToBillingScope(enr.modality);
     const enrStartMonth = getStartMonthForYear(enr.enrolled_at || enrolledAt, academicYear);
 
-    for (let m = 0; m <= 12; m++) {
+    for (const m of ACADEMIC_BILLING_MONTHS) {
       const kind = m === 0 ? 'enrollment_fee' : 'tuition';
       const found = existing.find(
         (r) => r.enrollment_id === enr.id && r.reference_month === m && r.kind === kind

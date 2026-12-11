@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookOpen,
   BookText,
+  Calendar,
   CheckCircle2,
   CreditCard,
   Eye,
@@ -67,6 +68,7 @@ const DEFAULT_SETTINGS: AdmSettings = {
   pagbank_environment: 'sandbox',
   default_private_lesson_price: 150,
   default_late_fee: 100,
+  default_academic_year: 2027,
   feedback_whatsapp: '',
   pix_charge_template:
     'Olá {{nome_resp_financeiro}}! Segue o Pix da mensalidade referente a {{referencia}} no valor de {{valor}}. Você pode escanear o QR Code ou usar o código Pix Copia e Cola abaixo.',
@@ -689,6 +691,7 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
             pagbank_environment: settings.pagbank_environment || 'sandbox',
             default_private_lesson_price: Number(settings.default_private_lesson_price ?? 150),
             default_late_fee: Number(settings.default_late_fee ?? 100),
+            default_academic_year: Number(settings.default_academic_year ?? 2027),
             feedback_whatsapp: normalizePhoneToDb(settings.feedback_whatsapp || ''),
             pix_charge_template: settings.pix_charge_template,
             ssa_contract_template: settings.ssa_contract_template || '',
@@ -967,6 +970,54 @@ export function SettingsView({ onDirtyChange, registerSaveHandler }: SettingsVie
                 {courseFeedback.text}
               </div>
             )}
+          </div>
+        </div>
+      </section>
+
+      {/* 1.5 Ano Letivo Padrão (Campanha de Matrículas & Financeiro) */}
+      <section className="hp-card overflow-hidden">
+        <div className="hp-card-header flex-wrap gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#012d63]">
+            <Calendar className="h-4 w-4 text-[#eb5b29]" />
+            Ano Letivo Padrão (Novas Matrículas e Cobranças)
+          </div>
+          <span className="rounded-full bg-[#012d63]/8 px-2.5 py-0.5 text-[10px] font-bold text-[#012d63]">
+            Padrão atual: {settings.default_academic_year ?? 2027}
+          </span>
+        </div>
+        <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-[#5a6577] leading-relaxed">
+            Define o <strong className="text-[#012d63]">Ano Letivo</strong> que vem pré-selecionado
+            ao cadastrar novos alunos (separado da data real em que a matrícula é fechada). Ex.: em
+            dezembro de 2026, deixe em <strong>2027</strong> para gerar todas as parcelas de 2027
+            (MAT + FEV a DEZ).
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              value={settings.default_academic_year ?? 2027}
+              onChange={(e) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  default_academic_year: Number(e.target.value),
+                }))
+              }
+              className="rounded-xl border border-[#d0d9e6] bg-white px-3.5 py-2 text-sm font-extrabold text-[#012d63]"
+            >
+              {[2025, 2026, 2027, 2028, 2029].map((yr) => (
+                <option key={yr} value={yr}>
+                  Ano Letivo {yr}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSaveAll}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#012d63] hover:bg-[#001f47] disabled:opacity-50 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Salvar
+            </button>
           </div>
         </div>
       </section>

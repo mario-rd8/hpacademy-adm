@@ -57,9 +57,10 @@ interface BillingViewProps {
   initialStudentId?: string | null;
 }
 
+// 12 parcelas por ano letivo: MAT (substitui Janeiro) + FEV a DEZ
 const MONTH_OPTIONS = [
   { value: 0, label: 'MAT (Taxa de Matrícula)' },
-  ...MONTHS_SHORT.map((m, i) => ({ value: i + 1, label: m })),
+  ...MONTHS_SHORT.slice(1).map((m, i) => ({ value: i + 2, label: m })),
 ];
 
 function buildImprovedEnemMessage(params: {
@@ -88,6 +89,7 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
   const { user, session } = useAuth();
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
+  const initialBillingMonth = currentMonth === 1 ? 0 : currentMonth;
 
   const [loading, setLoading] = useState(true);
   const [students, setStudents] = useState<Student[]>([]);
@@ -109,7 +111,7 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
   const [privateCharges, setPrivateCharges] = useState<PrivateLessonCharge[]>([]);
 
   // Bloco Cobrança SSA (Caixa HP — apenas Link de Pagamento)
-  const [ssaMonth, setSsaMonth] = useState<number>(currentMonth);
+  const [ssaMonth, setSsaMonth] = useState<number>(initialBillingMonth);
   const [ssaAmount, setSsaAmount] = useState<string>('');
   const [ssaBusy, setSsaBusy] = useState(false);
   const [ssaLinkResult, setSsaLinkResult] = useState<{
@@ -120,7 +122,7 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
 
   // Bloco Cobrança ENEM (e demais cursos com Pix do Professor)
   const [partnerEnrollmentId, setPartnerEnrollmentId] = useState<string>('');
-  const [partnerMonth, setPartnerMonth] = useState<number>(currentMonth);
+  const [partnerMonth, setPartnerMonth] = useState<number>(initialBillingMonth);
   const [partnerAmount, setPartnerAmount] = useState<string>('');
   const [partnerMessage, setPartnerMessage] = useState<string>('');
 
@@ -158,7 +160,7 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
         admDb().from('classes').select('*'),
         admDb()
           .from('settings')
-          .select('payment_gateway_default')
+          .select('payment_gateway_default, default_academic_year')
           .eq('id', true)
           .maybeSingle(),
       ]);
@@ -170,6 +172,9 @@ export function BillingView({ initialStudentId }: BillingViewProps) {
       setClasses((clsRes.data ?? []) as ClassItem[]);
       if (cfgRes.data?.payment_gateway_default) {
         setActiveGateway(cfgRes.data.payment_gateway_default as PaymentGatewayProvider);
+      }
+      if (cfgRes.data?.default_academic_year != null) {
+        setAcademicYear(Number(cfgRes.data.default_academic_year) || currentYear);
       }
       setLoading(false);
     }

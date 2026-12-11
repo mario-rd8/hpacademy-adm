@@ -364,6 +364,7 @@ export interface AdmSettings {
   pagbank_environment?: 'sandbox' | 'production';
   default_private_lesson_price?: number;
   default_late_fee?: number;
+  default_academic_year?: number;
   feedback_whatsapp: string;
   pix_charge_template: string;
   updated_at: string;

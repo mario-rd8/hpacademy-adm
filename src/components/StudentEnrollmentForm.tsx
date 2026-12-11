@@ -93,6 +93,7 @@ export function StudentEnrollmentForm({
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [defaultAcademicYear, setDefaultAcademicYear] = useState<number>(currentYear);
   const [academicYear, setAcademicYear] = useState<number>(currentYear);
   const [isEditing, setIsEditing] = useState<boolean>(studentId === 'new');
   const [feedback, setFeedback] = useState<{
@@ -215,7 +216,9 @@ export function StudentEnrollmentForm({
           admDb().from('teachers').select('*'),
           admDb()
             .from('settings')
-            .select('ssa_contract_path, ssa_contract_name, ssa_contract_template, default_late_fee')
+            .select(
+              'ssa_contract_path, ssa_contract_name, ssa_contract_template, default_late_fee, default_academic_year'
+            )
             .eq('id', true)
             .maybeSingle(),
           admDb().from('churn_reasons').select('*').eq('active', true).order('position'),
@@ -237,6 +240,11 @@ export function StudentEnrollmentForm({
           name: cfgRes.data.ssa_contract_name || null,
           template: cfgRes.data.ssa_contract_template || '',
         });
+        if (cfgRes.data.default_academic_year != null) {
+          const defYr = Number(cfgRes.data.default_academic_year) || currentYear;
+          setDefaultAcademicYear(defYr);
+          setAcademicYear(defYr);
+        }
         if (studentId === 'new' && cfgRes.data.default_late_fee != null) {
           setLateFeeAmount(Number(cfgRes.data.default_late_fee) || 0);
         }
@@ -320,6 +328,8 @@ export function StudentEnrollmentForm({
         teacherId: e.teacher_id,
         modality: e.modality,
         discountPct: Number(e.discount_pct) || 0,
+        customEnrollmentFee: Number(e.enrollment_fee),
+        customNetMonthlyFee: Number(e.net_monthly_fee),
       }))
     );
 
@@ -509,7 +519,33 @@ export function StudentEnrollmentForm({
   function updateDiscount(courseId: string, pct: number) {
     if (!isEditing) return;
     setSelections((prev) =>
-      prev.map((s) => (s.courseId === courseId ? { ...s, discountPct: pct } : s))
+      prev.map((s) =>
+        s.courseId === courseId ? { ...s, discountPct: pct, customNetMonthlyFee: null } : s
+      )
+    );
+    setFormDirty(true);
+  }
+
+  function updateCustomEnrollmentFee(courseId: string, amount: number) {
+    if (!isEditing) return;
+    setSelections((prev) =>
+      prev.map((s) =>
+        s.courseId === courseId
+          ? { ...s, customEnrollmentFee: Number.isFinite(amount) ? Math.max(0, amount) : 0 }
+          : s
+      )
+    );
+    setFormDirty(true);
+  }
+
+  function updateCustomNetMonthlyFee(courseId: string, amount: number) {
+    if (!isEditing) return;
+    setSelections((prev) =>
+      prev.map((s) =>
+        s.courseId === courseId
+          ? { ...s, customNetMonthlyFee: Number.isFinite(amount) ? Math.max(0, amount) : 0 }
+          : s
+      )
     );
     setFormDirty(true);
   }
@@ -1184,17 +1220,31 @@ export function StudentEnrollmentForm({
         </div>
 
         <div className="flex items-center gap-3">
-          <select
-            value={academicYear}
-            onChange={(e) => setAcademicYear(Number(e.target.value))}
-            className="rounded-lg border border-[#e5e9f0] bg-[#f6f7f9] px-2.5 py-1 text-xs font-bold text-[#012d63]"
-          >
-            {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
-              <option key={y} value={y}>
-                Ano {y}
-              </option>
-            ))}
-          </select>
+          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5a6577]">
+            Ano Letivo:
+            <select
+              value={academicYear}
+              onChange={(e) => setAcademicYear(Number(e.target.value))}
+              className="rounded-lg border border-[#012d63]/30 bg-white px-2.5 py-1 text-xs font-extrabold text-[#012d63]"
+            >
+              {Array.from(
+                new Set([
+                  currentYear - 1,
+                  currentYear,
+                  currentYear + 1,
+                  defaultAcademicYear - 1,
+                  defaultAcademicYear,
+                  defaultAcademicYear + 1,
+                ])
+              )
+                .sort((a, b) => a - b)
+                .map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+            </select>
+          </label>
 
           <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0f1f38] cursor-pointer">
             <input
@@ -1454,7 +1504,7 @@ export function StudentEnrollmentForm({
             );
           })}
 
-          {/* Lista de valores com regra de combos + Bolsa/Desconto individual por matéria */}
+          {/* Lista de valores com regra de combos + Matrícula e Mensalidade editáveis por matéria */}
           {pricedLines.length > 0 && (
             <div className="pt-2.5 border-t border-[#e5e9f0] space-y-2">
               {pricedLines.map((line) => {
@@ -1464,35 +1514,72 @@ export function StudentEnrollmentForm({
                 return (
                   <div
                     key={line.courseId}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#f6f7f9] px-3 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#f6f7f9] border border-[#e5e9f0] px-3 py-2 text-xs"
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-[130px]">
                       <span className="font-bold text-[#012d63]">
                         {cls?.code || sub?.code} ({modLabel})
                       </span>
-                      <span className="text-[#5a6577]">
-                        {formatCurrencyBr(line.comboMonthlyFee)}
+                      <span
+                        title="Valor mensal de referência na tabela/combo"
+                        className="text-[11px] text-[#8a94a6]"
+                      >
+                        Combo: {formatCurrencyBr(line.comboMonthlyFee)}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <label className="inline-flex items-center gap-1 text-[#5a6577]">
-                        Bolsa:
+                        <span className="text-[11px] font-semibold">Matrícula R$</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          disabled={!isEditing}
+                          value={line.enrollmentFee}
+                          onChange={(e) =>
+                            updateCustomEnrollmentFee(
+                              line.courseId,
+                              Number.parseFloat(e.target.value) || 0
+                            )
+                          }
+                          className="w-20 rounded-lg border border-[#d0d9e6] bg-white disabled:bg-[#f6f7f9] px-2 py-0.5 text-right font-bold text-[#012d63]"
+                        />
+                      </label>
+
+                      <label className="inline-flex items-center gap-1 text-[#5a6577]">
+                        <span className="text-[11px] font-semibold">Mensal R$</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          disabled={!isEditing}
+                          value={line.netMonthlyFee}
+                          onChange={(e) =>
+                            updateCustomNetMonthlyFee(
+                              line.courseId,
+                              Number.parseFloat(e.target.value) || 0
+                            )
+                          }
+                          className="w-20 rounded-lg border border-[#d0d9e6] bg-white disabled:bg-[#f6f7f9] px-2 py-0.5 text-right font-bold text-[#012d63]"
+                        />
+                      </label>
+
+                      <label className="inline-flex items-center gap-1 text-[#5a6577]">
+                        <span className="text-[11px]">Bolsa:</span>
                         <input
                           type="number"
                           min="0"
                           max="100"
-                          step="10"
+                          step="5"
                           disabled={!isEditing}
-                          value={line.discountPct}
+                          value={Math.round(line.discountPct * 10) / 10}
                           onChange={(e) => updateDiscount(line.courseId, Number(e.target.value))}
-                          className="w-16 rounded-lg border border-[#e5e9f0] bg-white px-2 py-0.5 text-center font-bold text-[#0f1f38]"
+                          className="w-14 rounded-lg border border-[#e5e9f0] bg-white disabled:bg-[#f6f7f9] px-1.5 py-0.5 text-center font-bold text-[#0f1f38]"
                         />
                         %
                       </label>
-                      <span className="font-bold text-[#012d63]">
-                        → {formatCurrencyBr(line.netMonthlyFee)}
-                      </span>
+
                       {line.exceedsMaxDiscount && (
                         <span
                           title={`Acima da margem máxima cadastrada (${line.maxDiscountPct}%)`}
@@ -1506,6 +1593,26 @@ export function StudentEnrollmentForm({
                   </div>
                 );
               })}
+
+              {/* Resumo rápido de Matrícula total e Mensalidade total */}
+              <div className="flex flex-wrap items-center justify-end gap-4 px-2 pt-1 text-xs text-[#5a6577]">
+                <span>
+                  Total Matrícula:{' '}
+                  <strong className="text-[#012d63]">
+                    {formatCurrencyBr(
+                      pricedLines.reduce((acc, l) => acc + Number(l.enrollmentFee || 0), 0)
+                    )}
+                  </strong>
+                </span>
+                <span>
+                  Total Mensal (FEV–DEZ):{' '}
+                  <strong className="text-[#012d63]">
+                    {formatCurrencyBr(
+                      pricedLines.reduce((acc, l) => acc + Number(l.netMonthlyFee || 0), 0)
+                    )}
+                  </strong>
+                </span>
+              </div>
             </div>
           )}
         </div>
@@ -2363,6 +2470,7 @@ export function StudentEnrollmentForm({
                   <tr className="border-b border-[#e5e9f0] text-[10px] uppercase text-[#5a6577]">
                     <th className="py-1.5">Curso</th>
                     <th className="py-1.5">Matéria / Turma</th>
+                    <th className="py-1.5 text-right">Matrícula</th>
                     <th className="py-1.5 text-right">Valor Combo</th>
                     <th className="py-1.5 text-right">Bolsa</th>
                     <th className="py-1.5 text-right">Mensalidade Líquida</th>
@@ -2380,10 +2488,13 @@ export function StudentEnrollmentForm({
                         <td className="py-1.5">
                           {sub?.name || 'Matéria'} {cls ? `(${cls.code})` : ''}
                         </td>
+                        <td className="py-1.5 text-right font-semibold text-[#012d63]">
+                          {formatCurrencyBr(line.enrollmentFee)}
+                        </td>
                         <td className="py-1.5 text-right">
                           {formatCurrencyBr(line.comboMonthlyFee)}
                         </td>
-                        <td className="py-1.5 text-right">{line.discountPct}%</td>
+                        <td className="py-1.5 text-right">{Math.round(line.discountPct * 10) / 10}%</td>
                         <td className="py-1.5 text-right font-bold text-[#012d63]">
                           {formatCurrencyBr(line.netMonthlyFee)}
                         </td>
@@ -2459,15 +2570,16 @@ function InstallmentRow({
   onToggle: (inst: Installment) => void;
 }) {
   const byMonth = new Map(cards.map((c) => [c.reference_month, c]));
+  // 12 parcelas no ano letivo: MAT (substitui Janeiro) + FEV a DEZ
   const slots = [
     { month: 0, short: 'MAT' },
-    ...MONTHS_SHORT.map((m, idx) => ({ month: idx + 1, short: m })),
+    ...MONTHS_SHORT.slice(1).map((m, idx) => ({ month: idx + 2, short: m })),
   ];
 
   return (
     <div className="space-y-1">
       <p className="text-[10px] font-bold uppercase tracking-wider text-[#5a6577]">{label}</p>
-      <div className="grid grid-cols-5 sm:grid-cols-13 gap-1">
+      <div className="grid grid-cols-4 sm:grid-cols-12 gap-1">
         {slots.map((slot) => {
           const card = byMonth.get(slot.month);
           if (!card) {
