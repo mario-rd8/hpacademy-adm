@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { StudentContract } from '../types/database.types';
 import { formatCpfMask } from '../utils/format';
+import { PrintSheet } from './PrintSheet';
 
 interface PublicContractPageProps {
   token: string;
@@ -179,8 +180,8 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
           </div>
         )}
 
-        {/* Área imprimível em A4 (contrato selecionado) */}
-        <div className="hp-card overflow-hidden student-print-sheet">
+        {/* Área visual na tela (contrato selecionado) */}
+        <div className="hp-card overflow-hidden">
           <header className="px-6 py-5 bg-[#012d63] text-white flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="bg-white rounded-xl px-2.5 py-1.5">
@@ -253,6 +254,57 @@ export function PublicContractPage({ token }: PublicContractPageProps) {
             </div>
           )}
         </div>
+
+        {/* Portal A4 para impressão limpa do contrato */}
+        <PrintSheet>
+          <div className="space-y-4 bg-white text-[#0f1f38]">
+            <header className="px-5 py-4 bg-[#012d63] text-white rounded-xl flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="bg-white rounded-lg px-2 py-1">
+                  <img
+                    src="/assets/HPAcademy_horizontal.svg"
+                    alt="HP Academy"
+                    className="h-5 w-auto"
+                  />
+                </div>
+                <div>
+                  <h1 className="text-sm font-extrabold uppercase tracking-wide">
+                    {activeContract.title}
+                  </h1>
+                  <p className="text-[10px] text-white/80">
+                    Ano Letivo {activeContract.academic_year} • Assinatura Eletrônica HP Academy
+                  </p>
+                </div>
+              </div>
+              <span className="text-[10px] font-bold uppercase">
+                {isSigned ? 'Assinado' : 'Aguardando Assinatura'}
+              </span>
+            </header>
+
+            <div className="whitespace-pre-wrap text-xs leading-relaxed">
+              {activeContract.rendered_body}
+            </div>
+
+            {isSigned && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-1.5 text-[11px]">
+                <p className="font-extrabold uppercase text-emerald-800">
+                  Certificado de Assinatura Eletrônica (Lei nº 14.063/2020)
+                </p>
+                <p>
+                  <strong>Assinado por:</strong> {activeContract.signer_name} •{' '}
+                  <strong>CPF:</strong> {activeContract.signer_cpf}
+                </p>
+                <p>
+                  <strong>Data e hora:</strong> {signedAtBr} • <strong>IP:</strong>{' '}
+                  {activeContract.signer_ip || 'Registrado'}
+                </p>
+                <p className="break-all text-[10px] text-[#5a6577]">
+                  <strong>Hash SHA-256:</strong> {activeContract.document_hash}
+                </p>
+              </div>
+            )}
+          </div>
+        </PrintSheet>
 
         {/* Rodapé: Download PDF (se assinado) ou Formulário Único de Aceite */}
         {allSigned ? (

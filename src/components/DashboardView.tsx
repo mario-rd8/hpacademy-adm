@@ -25,6 +25,7 @@ import type {
 } from '../types/database.types';
 import { formatCurrencyBr, MONTHS_SHORT } from '../utils/format';
 import { AppModal } from './AppModal';
+import { PrintSheet } from './PrintSheet';
 
 interface InstallmentItemRow {
   installment_id: string;
@@ -842,7 +843,8 @@ export function DashboardView() {
       {/* =================================================================== */}
       {/* EXPORTAÇÃO PDF A4 (1 ÚNICA FOLHA) — ORDEM EXATA SOLICITADA          */}
       {/* =================================================================== */}
-      <div className="hidden print:block dashboard-print-sheet text-[#0f1f38] space-y-3">
+      <PrintSheet>
+      <div className="dashboard-print-sheet text-[#0f1f38] space-y-3">
         {/* 1. Cabeçalho + Logotipo HP Academy */}
         <div className="flex items-center justify-between border-b-2 border-[#012d63] pb-2">
           <div className="flex items-center gap-3">
@@ -963,6 +965,7 @@ export function DashboardView() {
           <ComboBarLineChart data={partnerMonthlySeries} barColor="#012d63" lineColor="#eb5b29" />
         </div>
       </div>
+      </PrintSheet>
     </div>
   );
 }

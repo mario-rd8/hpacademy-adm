@@ -58,6 +58,7 @@ import {
   normalizePhoneToDb,
 } from '../utils/format';
 import { AppModal } from './AppModal';
+import { PrintSheet } from './PrintSheet';
 import { UnsavedChangesModal } from './UnsavedChangesModal';
 import {
   DEFAULT_SSA_CONTRACT_TEMPLATE,
@@ -2305,7 +2306,8 @@ export function StudentEnrollmentForm({
       {/* FICHA DO ALUNO EM PDF (A4) — ARQUIVO: ano_matricula_nome            */}
       {/* =================================================================== */}
       {savedStudent && (
-        <div className="hidden print:block student-print-sheet text-[#0f1f38] space-y-4">
+        <PrintSheet>
+        <div className="student-print-sheet text-[#0f1f38] space-y-4">
           {/* Cabeçalho Oficial HP Academy */}
           <div className="flex items-center justify-between border-b-2 border-[#012d63] pb-3">
             <div className="flex items-center gap-3">
@@ -2490,6 +2492,7 @@ export function StudentEnrollmentForm({
             </div>
           </div>
         </div>
+        </PrintSheet>
       )}
     </div>
   );
