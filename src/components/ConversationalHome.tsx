@@ -10,6 +10,7 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  Copy,
   FileText,
   FileUp,
   History,
@@ -196,6 +197,18 @@ export function ConversationalHome({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const historyRef = useRef<HTMLDivElement | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  function handleCopyReply(msgId: string, content: string) {
+    const cleanText = String(content || '')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/`([^`\n]+)`/g, '$1');
+    navigator.clipboard.writeText(cleanText);
+    setCopiedMsgId(msgId);
+    setTimeout(() => {
+      setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+    }, 1800);
+  }
 
   const [ideaModalOpen, setIdeaModalOpen] = useState(false);
   const [ideaText, setIdeaText] = useState('');
@@ -430,6 +443,29 @@ export function ConversationalHome({
                   <div>{m.content}</div>
                 )}
               </div>
+
+              {m.role === 'assistant' && (
+                <div className="mt-1 pl-1 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyReply(m.id, m.content)}
+                    title="Copiar resposta"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[#8a94a6] hover:text-[#012d63] hover:bg-white/80 transition-colors cursor-pointer"
+                  >
+                    {copiedMsgId === m.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        <span className="text-emerald-700 font-semibold">Copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copiar</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               {m.actionCard && (
                 <div className="mt-2 w-full max-w-md rounded-2xl border border-[#012d63]/20 bg-white p-4 shadow-md space-y-3">
