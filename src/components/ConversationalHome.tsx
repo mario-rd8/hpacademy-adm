@@ -366,9 +366,9 @@ export function ConversationalHome({
         </button>
 
         {historyOpen && (
-          <div className="mt-3 flex flex-col items-end gap-2.5 max-h-64 overflow-y-auto no-scrollbar">
+          <div className="mt-3 flex flex-col items-end gap-2 max-h-72 overflow-y-auto no-scrollbar py-0.5">
             {conversations.length === 0 ? (
-              <span className="text-xs text-[#8a94a6]">Nenhuma conversa anterior</span>
+              <span className="text-xs text-[#5a6577]">Nenhuma conversa anterior</span>
             ) : (
               conversations.map((conv) => {
                 const isCurrent = conv.id === activeConversationId;
@@ -380,10 +380,10 @@ export function ConversationalHome({
                       onSelectConversation?.(conv.id);
                       setHistoryOpen(false);
                     }}
-                    className={`text-right text-sm underline underline-offset-4 max-w-[240px] truncate transition-colors cursor-pointer ${
+                    className={`shrink-0 leading-snug text-right text-sm underline underline-offset-4 max-w-[260px] truncate transition-colors cursor-pointer ${
                       isCurrent
-                        ? 'text-[#012d63] font-semibold'
-                        : 'text-[#64748b] hover:text-[#012d63]'
+                        ? 'text-[#012d63] font-bold'
+                        : 'text-[#334155] font-medium hover:text-[#012d63]'
                     }`}
                   >
                     {conv.title || 'Conversa ADM'}
