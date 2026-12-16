@@ -38,6 +38,19 @@ export function DashboardView() {
   const [academicYear, setAcademicYear] = useState<number>(currentYear);
   const [loading, setLoading] = useState(true);
 
+  useEffect(() => {
+    admDb()
+      .from('settings')
+      .select('default_academic_year')
+      .eq('id', true)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data?.default_academic_year) {
+          setAcademicYear(Number(data.default_academic_year) || currentYear);
+        }
+      });
+  }, [currentYear]);
+
   const [students, setStudents] = useState<Student[]>([]);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [installments, setInstallments] = useState<Installment[]>([]);

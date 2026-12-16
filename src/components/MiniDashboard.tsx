@@ -9,20 +9,25 @@ export function MiniDashboard({
   visible: boolean;
   refreshKey?: number;
 }) {
-  const [stats, setStats] = useState<MiniDashStats | null>(null);
+  const [stats, setStats] = useState<(MiniDashStats & { academicYear: number }) | null>(null);
 
   useEffect(() => {
     let active = true;
 
     async function loadStats() {
-      const currentYear = new Date().getFullYear();
+      const cfgRes = await admDb()
+        .from('settings')
+        .select('default_academic_year')
+        .eq('id', true)
+        .maybeSingle();
+      const academicYear = Number(cfgRes.data?.default_academic_year) || new Date().getFullYear();
 
       const [studentsRes, enrollmentsRes, subjectsRes, coursesRes] = await Promise.all([
         admDb().from('students').select('id').eq('active', true),
         admDb()
           .from('enrollments')
           .select('student_id, modality, course_id')
-          .eq('academic_year', currentYear)
+          .eq('academic_year', academicYear)
           .eq('status', 'active'),
         admDb().from('subjects').select('id, code, position').eq('active', true).order('position'),
         admDb().from('courses').select('id, subject_id'),
@@ -30,8 +35,12 @@ export function MiniDashboard({
 
       if (!active) return;
 
-      const totalStudents = studentsRes.data?.length ?? 0;
-      const enrollments = enrollmentsRes.data ?? [];
+      const activeStudentIds = new Set((studentsRes.data ?? []).map((s) => s.id));
+      const totalStudents = activeStudentIds.size;
+      // Considera estritamente matrículas ativas pertencentes a alunos ativos no Ano Letivo vigente
+      const enrollments = (enrollmentsRes.data ?? []).filter((e) =>
+        activeStudentIds.has(e.student_id)
+      );
       const subjects = subjectsRes.data ?? [];
       const courseToSubject = new Map<string, string>(
         (coursesRes.data ?? []).map((c) => [c.id, c.subject_id])
@@ -53,6 +62,7 @@ export function MiniDashboard({
       }
 
       setStats({
+        academicYear,
         totalStudents,
         enemStudents: enemStudentIds.size,
         ssaStudents: ssaStudentIds.size,
@@ -76,8 +86,16 @@ export function MiniDashboard({
     <div className="w-full px-4 pt-3 pb-2 transition-all">
       <div className="mx-auto max-w-3xl rounded-2xl bg-white/90 backdrop-blur-sm border border-[#e5e9f0] px-4 py-2.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] sm:text-xs font-semibold text-[#5a6577]">
+          {stats?.academicYear && (
+            <>
+              <span className="rounded-md bg-[#012d63]/8 px-1.5 py-0.5 text-[10px] font-extrabold text-[#012d63]">
+                {stats.academicYear}
+              </span>
+              <span className="text-[#cbd5e1]">|</span>
+            </>
+          )}
           <span>
-            TOTAL DE ALUNOS{' '}
+            ALUNOS ATIVOS{' '}
             <strong className="text-[#012d63] font-bold">{stats?.totalStudents ?? '—'}</strong>
           </span>
           <span className="text-[#cbd5e1]">|</span>
@@ -89,7 +107,7 @@ export function MiniDashboard({
             SSA <strong className="text-[#012d63] font-bold">{stats?.ssaStudents ?? '—'}</strong>
           </span>
           <span className="text-[#cbd5e1]">|</span>
-          <span>
+          <span title="Soma de disciplinas/cursos contratados por alunos ativos neste ano letivo">
             MATRÍCULAS{' '}
             <strong className="text-[#eb5b29] font-bold">{stats?.totalEnrollments ?? '—'}</strong>
           </span>

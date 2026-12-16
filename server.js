@@ -270,19 +270,25 @@ async function writeAiAuditLog(entry) {
 }
 
 async function buildDatabaseContextSnapshot() {
-  const year = new Date().getFullYear();
   const today = new Date().toISOString().slice(0, 10);
 
-  const [stuRes, teaRes, subRes, enrRes, instRes, evRes, ctrRes] = await Promise.all([
+  // Usa o Ano Letivo Padrão configurado em Configurações (ex.: 2027) como referência principal
+  const cfgYearResp = await supabaseRest('adm', 'settings?id=eq.true&select=default_academic_year&limit=1');
+  const cfgYearRow = cfgYearResp.ok ? (await cfgYearResp.json())?.[0] : null;
+  const year = Number(cfgYearRow?.default_academic_year) || new Date().getFullYear();
+
+  const [stuRes, teaRes, subRes, crsRes, clsRes, enrRes, instRes, evRes, ctrRes] = await Promise.all([
     supabaseRest(
       'adm',
-      'students?select=id,registration_number,full_name,whatsapp,guardian_name,guardian_whatsapp,active,received_handout,pedagogical_level&order=full_name&limit=300'
+      'students?select=id,registration_number,full_name,whatsapp,guardian_name,guardian_whatsapp,active,received_handout,pedagogical_level&order=full_name&limit=400'
     ),
     supabaseRest('adm', 'teachers?select=id,full_name,monthly_rent,is_partner_owner,active&limit=100'),
-    supabaseRest('adm', 'subjects?select=id,code,name&eq.active=true'),
+    supabaseRest('adm', 'subjects?select=id,code,name&active=eq.true&order=position.asc'),
+    supabaseRest('adm', 'courses?select=id,subject_id,modality,active&limit=300'),
+    supabaseRest('adm', 'classes?select=id,course_id,code,name,teacher_id,active&limit=300'),
     supabaseRest(
       'adm',
-      `enrollments?select=id,student_id,course_id,teacher_id,modality,net_monthly_fee,discount_pct,status&academic_year=eq.${year}&status=eq.active&limit=600`
+      `enrollments?select=id,student_id,course_id,class_id,teacher_id,modality,net_monthly_fee,discount_pct,status&academic_year=eq.${year}&status=eq.active&limit=1000`
     ),
     supabaseRest(
       'adm',
@@ -301,10 +307,99 @@ async function buildDatabaseContextSnapshot() {
   const rawStudents = stuRes.ok ? await stuRes.json() : [];
   const teachers = teaRes.ok ? await teaRes.json() : [];
   const subjects = subRes.ok ? await subRes.json() : [];
-  const enrollments = enrRes.ok ? await enrRes.json() : [];
+  const courses = crsRes.ok ? await crsRes.json() : [];
+  const classes = clsRes.ok ? await clsRes.json() : [];
+  const rawEnrollments = enrRes.ok ? await enrRes.json() : [];
   const pendingInstallments = instRes.ok ? await instRes.json() : [];
   const upcomingEvents = evRes.ok ? await evRes.json() : [];
   const studentContracts = ctrRes.ok ? await ctrRes.json() : [];
+
+  const studentMap = new Map(rawStudents.map((s) => [s.id, s]));
+  const activeStudentIds = new Set(rawStudents.filter((s) => s.active).map((s) => s.id));
+  const teacherMap = new Map(teachers.map((t) => [t.id, t]));
+  const subjectMap = new Map(subjects.map((s) => [s.id, s]));
+  const courseMap = new Map(courses.map((c) => [c.id, c]));
+  const classMap = new Map(classes.map((c) => [c.id, c]));
+
+  // Matrículas ativas no ano letivo pertencentes estritamente a alunos ativos (já resolvidas com nomes legíveis)
+  const enrollments = rawEnrollments
+    .filter((e) => activeStudentIds.has(e.student_id))
+    .map((e) => {
+      const stu = studentMap.get(e.student_id);
+      const crs = courseMap.get(e.course_id);
+      const sub = crs ? subjectMap.get(crs.subject_id) : null;
+      const cls = e.class_id ? classMap.get(e.class_id) : null;
+      const tea = teacherMap.get(e.teacher_id || cls?.teacher_id || '');
+      return {
+        ...e,
+        student_name: stu?.full_name || 'Aluno',
+        subject_code: sub?.code || null,
+        subject_name: sub?.name || null,
+        class_code: cls?.code || null,
+        teacher_name: tea?.full_name || null,
+      };
+    });
+
+  // Resumo pré-calculado exato pelo servidor (elimina erros de contagem da IA)
+  const enrolledStudentIds = new Set();
+  const enemStudentIds = new Set();
+  const ssaStudentIds = new Set();
+  const subjectAgg = new Map();
+  const classAgg = new Map();
+
+  for (const sub of subjects) {
+    subjectAgg.set(sub.id, {
+      code: sub.code,
+      name: sub.name,
+      studentIds: new Set(),
+      studentNames: new Set(),
+      enrollmentsCount: 0,
+    });
+  }
+
+  for (const e of enrollments) {
+    enrolledStudentIds.add(e.student_id);
+    if (e.modality === 'ENEM') enemStudentIds.add(e.student_id);
+    if (String(e.modality || '').startsWith('SSA')) ssaStudentIds.add(e.student_id);
+
+    const crs = courseMap.get(e.course_id);
+    if (crs && subjectAgg.has(crs.subject_id)) {
+      const agg = subjectAgg.get(crs.subject_id);
+      agg.studentIds.add(e.student_id);
+      agg.studentNames.add(e.student_name);
+      agg.enrollmentsCount += 1;
+    }
+
+    if (e.class_id && e.class_code) {
+      const cAgg = classAgg.get(e.class_id) || {
+        code: e.class_code,
+        subjectName: e.subject_name || '',
+        modality: e.modality,
+        teacherName: e.teacher_name || '',
+        studentsCount: 0,
+      };
+      cAgg.studentsCount += 1;
+      classAgg.set(e.class_id, cAgg);
+    }
+  }
+
+  const summary = {
+    academicYear: year,
+    totalActiveStudents: activeStudentIds.size,
+    totalInactiveStudents: rawStudents.length - activeStudentIds.size,
+    enrolledActiveStudents: enrolledStudentIds.size,
+    enemActiveStudents: enemStudentIds.size,
+    ssaActiveStudents: ssaStudentIds.size,
+    totalActiveEnrollments: enrollments.length,
+    bySubject: Array.from(subjectAgg.values()).map((a) => ({
+      code: a.code,
+      name: a.name,
+      studentsCount: a.studentIds.size,
+      enrollmentsCount: a.enrollmentsCount,
+      students: Array.from(a.studentNames).sort(),
+    })),
+    byClass: Array.from(classAgg.values()).sort((a, b) => a.code.localeCompare(b.code)),
+  };
 
   const contractsByStudent = new Map();
   for (const c of studentContracts) {
@@ -334,6 +429,7 @@ async function buildDatabaseContextSnapshot() {
   return {
     today,
     academicYear: year,
+    summary,
     students,
     teachers,
     subjects,
@@ -365,6 +461,7 @@ async function runOpenRouterAssistant({
 
   const systemPrompt = `Você é o Assistente Administrativo e Financeiro do HP Academy (módulo ADM).
 Responda SEMPRE em português do Brasil, de forma objetiva, clara e baseada EXCLUSIVAMENTE nos dados reais fornecidos em CONTEXTO_BD.
+Sobre números de alunos, matérias, turmas e matrículas: SEMPRE consulte primeiro CONTEXTO_BD.summary (números exatos pré-calculados para o Ano Letivo vigente CONTEXTO_BD.academicYear considerando apenas alunos ativos). Diferencie claramente "alunos ativos cadastrados" (totalActiveStudents), "alunos matriculados em pelo menos 1 disciplina" (enrolledActiveStudents) e "total de matrículas/disciplinas contratadas" (totalActiveEnrollments). Para perguntas por matéria (ex.: Química, Matemática, Biologia, Física), use CONTEXTO_BD.summary.bySubject; para turmas (ex.: QUI-1), use CONTEXTO_BD.summary.byClass. Se perguntarem especificamente sobre inativos, consulte CONTEXTO_BD.students onde active === false.
 Sobre contratos digitais: cada aluno em CONTEXTO_BD.students possui contract_status ("none" = nenhum contrato enviado, "pending" = enviado/visualizado mas ainda não assinado, "signed" = todos os contratos enviados estão assinados), além dos detalhes em CONTEXTO_BD.studentContracts. Quando perguntarem quem ainda não tem contrato assinado, liste os alunos ativos com contract_status "none" ou "pending" diferenciando claramente quem ainda não recebeu de quem já recebeu e aguarda assinatura.
 ${customAgentRules ? `\nREGRAS PERSONALIZADAS DO HP ACADEMY (SIGA RIGOROSAMENTE):\n${customAgentRules}\n` : ''}
 REGRAS DE SEGURANÇA INEGOCIÁVEIS:
@@ -1582,9 +1679,30 @@ async function handleApi(req, res, pathname) {
     }
   }
 
+  if (pathname === '/api/ai/conversations' && req.method === 'GET') {
+    const listResp = await supabaseRest(
+      'adm',
+      `ai_conversations?user_id=eq.${encodeURIComponent(user.id)}&source=eq.web&select=id,title,last_message_at,created_at&order=last_message_at.desc&limit=25`
+    );
+    const conversations = listResp.ok ? await listResp.json() : [];
+    return sendJson(res, 200, { conversations });
+  }
+
   if (pathname === '/api/ai/conversation' && req.method === 'GET') {
-    const conv = await getOrCreateAiConversation(user.id, 'web', false);
-    if (!conv) return sendJson(res, 200, { conversationId: null, messages: [] });
+    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const requestedId = reqUrl.searchParams.get('id');
+    let conv = null;
+    if (requestedId) {
+      const cResp = await supabaseRest(
+        'adm',
+        `ai_conversations?id=eq.${encodeURIComponent(requestedId)}&user_id=eq.${encodeURIComponent(user.id)}&limit=1`
+      );
+      conv = cResp.ok ? (await cResp.json())?.[0] : null;
+    }
+    if (!conv) {
+      conv = await getOrCreateAiConversation(user.id, 'web', false);
+    }
+    if (!conv) return sendJson(res, 200, { conversationId: null, title: '', messages: [] });
 
     const msgsResp = await supabaseRest(
       'adm',
@@ -1593,6 +1711,7 @@ async function handleApi(req, res, pathname) {
     const rows = msgsResp.ok ? await msgsResp.json() : [];
     return sendJson(res, 200, {
       conversationId: conv.id,
+      title: conv.title || 'Conversa ADM',
       messages: rows.map((r) => ({
         id: r.id,
         role: r.role,
@@ -1648,6 +1767,17 @@ async function handleApi(req, res, pathname) {
           },
         ],
       });
+
+      // Auto-nomeia a conversa a partir da primeira pergunta do usuário (em vez de manter "Conversa ADM")
+      const cleanFirst = String(message || '').replace(/\s+/g, ' ').trim();
+      if (cleanFirst && (!conv.title || conv.title === 'Conversa ADM')) {
+        const autoTitle = cleanFirst.length > 44 ? `${cleanFirst.slice(0, 41).trim()}...` : cleanFirst;
+        await supabaseRest('adm', `ai_conversations?id=eq.${encodeURIComponent(conv.id)}`, {
+          method: 'PATCH',
+          body: { title: autoTitle },
+        });
+        conv.title = autoTitle;
+      }
     }
 
     const context = await buildDatabaseContextSnapshot();

@@ -55,7 +55,20 @@ interface AttendanceViewProps {
 
 export function AttendanceView({ initialPrefill }: AttendanceViewProps = {}) {
   const { user, session } = useAuth();
-  const currentYear = new Date().getFullYear();
+  const [currentYear, setCurrentYear] = useState<number>(() => new Date().getFullYear());
+
+  useEffect(() => {
+    admDb()
+      .from('settings')
+      .select('default_academic_year')
+      .eq('id', true)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data?.default_academic_year) {
+          setCurrentYear(Number(data.default_academic_year) || new Date().getFullYear());
+        }
+      });
+  }, []);
 
   const [viewTab, setViewTab] = useState<'editor' | 'history'>('editor');
 

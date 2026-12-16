@@ -79,6 +79,9 @@ function AdmWorkspace() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<
+    Array<{ id: string; title: string; last_message_at: string }>
+  >([]);
   const [conversationKey, setConversationKey] = useState(0);
   const [chatBusy, setChatBusy] = useState(false);
   const [dashRefreshKey, setDashRefreshKey] = useState(0);
@@ -106,7 +109,23 @@ function AdmWorkspace() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [isDrawerDirty]);
 
-  // Carrega memória persistida da conversa ativa do usuário ao iniciar sessão
+  const loadConversationList = useCallback(async () => {
+    if (!session?.access_token) return;
+    try {
+      const resp = await fetch('/api/ai/conversations', {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.conversations)) {
+        setConversations(data.conversations);
+      }
+    } catch {
+      // ok em modo vite-only
+    }
+  }, [session?.access_token]);
+
+  // Carrega memória persistida da conversa ativa do usuário + lista de histórico ao iniciar sessão
   useEffect(() => {
     if (!session?.access_token) return;
     let active = true;
@@ -127,10 +146,11 @@ function AdmWorkspace() {
       }
     }
     loadConversation();
+    loadConversationList();
     return () => {
       active = false;
     };
-  }, [session?.access_token]);
+  }, [session?.access_token, loadConversationList]);
 
   function guardNavigation(action: () => void) {
     if (isDrawerDirty && activeSection) {
@@ -338,11 +358,28 @@ function AdmWorkspace() {
         if (resp.ok) {
           const data = await resp.json();
           setConversationId(data.conversationId || null);
+          loadConversationList();
         }
       } catch {
         setConversationId(null);
       }
     });
+  }
+
+  async function handleSelectConversation(targetId: string) {
+    if (!session?.access_token || !targetId) return;
+    try {
+      const resp = await fetch(`/api/ai/conversation?id=${encodeURIComponent(targetId)}`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      setConversationId(data.conversationId || targetId);
+      setMessages(Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : []);
+      setConversationKey((k) => k + 1);
+    } catch {
+      // ignora erro de rede silenciosamente
+    }
   }
 
   const drawerInfo = activeSection ? DRAWER_META[activeSection] : null;
@@ -386,6 +423,10 @@ function AdmWorkspace() {
           messages={messages}
           busy={chatBusy}
           conversationKey={conversationKey}
+          conversations={conversations}
+          activeConversationId={conversationId}
+          onSelectConversation={handleSelectConversation}
+          onRefreshConversations={loadConversationList}
           onSendMessage={handleSendMessage}
           onResolveActionCard={handleResolveActionCard}
         />

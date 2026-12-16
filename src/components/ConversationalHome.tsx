@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   FileText,
   FileUp,
+  History,
   Lightbulb,
   Loader2,
   Plus,
@@ -41,10 +42,20 @@ export interface ChatMessage {
   createdAt: string;
 }
 
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  last_message_at: string;
+}
+
 interface ConversationalHomeProps {
   messages: ChatMessage[];
   busy: boolean;
   conversationKey: number;
+  conversations?: ConversationSummary[];
+  activeConversationId?: string | null;
+  onSelectConversation?: (conversationId: string) => void;
+  onRefreshConversations?: () => void;
   onSendMessage: (text: string, attachment?: { name: string; dataUrl: string }) => void;
   onResolveActionCard: (messageId: string, card: AiActionCard, approved: boolean) => Promise<void>;
 }
@@ -166,6 +177,10 @@ export function ConversationalHome({
   messages,
   busy,
   conversationKey,
+  conversations = [],
+  activeConversationId = null,
+  onSelectConversation,
+  onRefreshConversations,
   onSendMessage,
   onResolveActionCard,
 }: ConversationalHomeProps) {
@@ -179,6 +194,8 @@ export function ConversationalHome({
   const [confirmingMsgId, setConfirmingMsgId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const historyRef = useRef<HTMLDivElement | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [ideaModalOpen, setIdeaModalOpen] = useState(false);
   const [ideaText, setIdeaText] = useState('');
@@ -193,6 +210,17 @@ export function ConversationalHome({
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, busy, hasStarted]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    function onDocClick(e: MouseEvent) {
+      if (historyRef.current && !historyRef.current.contains(e.target as Node)) {
+        setHistoryOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [historyOpen]);
 
   function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -300,7 +328,60 @@ export function ConversationalHome({
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+    <div className="relative flex-1 flex flex-col min-h-0 overflow-hidden">
+      {/* Histórico minimalista no canto superior direito (sem moldura/card, direto sobre o fundo cinza) */}
+      <div
+        ref={historyRef}
+        className="absolute top-3 right-4 z-20 flex flex-col items-end"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            const next = !historyOpen;
+            setHistoryOpen(next);
+            if (next) onRefreshConversations?.();
+          }}
+          title="Histórico de conversas"
+          aria-label="Histórico de conversas"
+          className={`h-9 w-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+            historyOpen
+              ? 'border-[#012d63] text-[#012d63]'
+              : 'border-[#cbd5e1] text-[#64748b] hover:border-[#012d63] hover:text-[#012d63]'
+          }`}
+        >
+          <History className="h-4 w-4" />
+        </button>
+
+        {historyOpen && (
+          <div className="mt-3 flex flex-col items-end gap-2.5 max-h-64 overflow-y-auto no-scrollbar">
+            {conversations.length === 0 ? (
+              <span className="text-xs text-[#8a94a6]">Nenhuma conversa anterior</span>
+            ) : (
+              conversations.map((conv) => {
+                const isCurrent = conv.id === activeConversationId;
+                return (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectConversation?.(conv.id);
+                      setHistoryOpen(false);
+                    }}
+                    className={`text-right text-sm underline underline-offset-4 max-w-[240px] truncate transition-colors cursor-pointer ${
+                      isCurrent
+                        ? 'text-[#012d63] font-semibold'
+                        : 'text-[#64748b] hover:text-[#012d63]'
+                    }`}
+                  >
+                    {conv.title || 'Conversa ADM'}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+
       <input
         ref={fileInputRef}
         type="file"

@@ -61,7 +61,12 @@ export function StudentsView({
 
   async function loadLists() {
     setLoading(true);
-    const currentYear = new Date().getFullYear();
+    const cfgRes = await admDb()
+      .from('settings')
+      .select('default_academic_year')
+      .eq('id', true)
+      .maybeSingle();
+    const currentYear = Number(cfgRes.data?.default_academic_year) || new Date().getFullYear();
     const [stuRes, resvRes, stagesRes, ctrRes] = await Promise.all([
       admDb().from('students').select('*').order('full_name'),
       admDb()
