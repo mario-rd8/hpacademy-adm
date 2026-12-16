@@ -145,14 +145,16 @@ export function DashboardView() {
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const schoolMap = useMemo(() => new Map(schools.map((s) => [s.id, s])), [schools]);
 
-  // 1. Contadores do topo
+  // 1. Contadores do topo (alinhados com MiniDashboard: apenas alunos ativos)
   const headerCounts = useMemo(() => {
     const activeStu = students.filter((s) => s.active);
+    const activeIds = new Set(activeStu.map((s) => s.id));
+    const activeEnrs = enrollments.filter((e) => activeIds.has(e.student_id));
     const enemSet = new Set<string>();
     const ssaSet = new Set<string>();
     const bySub = new Map<string, number>();
 
-    for (const e of enrollments) {
+    for (const e of activeEnrs) {
       if (e.modality === 'ENEM') enemSet.add(e.student_id);
       if (e.modality.startsWith('SSA')) ssaSet.add(e.student_id);
       const subId = courseMap.get(e.course_id)?.subject_id;
@@ -163,7 +165,7 @@ export function DashboardView() {
       totalStudents: activeStu.length,
       enem: enemSet.size,
       ssa: ssaSet.size,
-      totalEnrollments: enrollments.length,
+      totalEnrollments: activeEnrs.length,
       bySubject: subjects.map((s) => ({ code: s.code, count: bySub.get(s.id) ?? 0 })),
     };
   }, [students, enrollments, courses, subjects, courseMap]);
@@ -176,13 +178,17 @@ export function DashboardView() {
         .filter((i) => i.billing_scope === 'SSA' && i.status === 'paid' && i.reference_month === m)
         .reduce((acc, i) => acc + Number(i.paid_amount ?? i.net_amount), 0);
 
-      // Taxa de matrícula SSA paga cai no mês do paid_at (ou Jan se sem data)
+      // Taxa de matrícula SSA (substitui Janeiro): se paga antes do início do academicYear (ex.: dez/2026 p/ 2027),
+      // entra na barra de JAN (1); se paga durante o próprio academicYear, entra no mês real do pagamento.
       const ssaMatPaid = installments
         .filter((i) => {
           if (i.billing_scope !== 'SSA' || i.status !== 'paid' || i.reference_month !== 0) {
             return false;
           }
-          const payMonth = i.paid_at ? new Date(i.paid_at).getMonth() + 1 : 1;
+          if (!i.paid_at) return m === 1;
+          const paidDate = new Date(i.paid_at);
+          const paidYear = paidDate.getFullYear();
+          const payMonth = paidYear < academicYear ? 1 : paidDate.getMonth() + 1;
           return payMonth === m;
         })
         .reduce((acc, i) => acc + Number(i.paid_amount ?? i.net_amount), 0);
@@ -196,7 +202,7 @@ export function DashboardView() {
           .filter(
             (i) =>
               i.billing_scope === 'SSA' &&
-              i.reference_month === m &&
+              (m === 1 ? i.reference_month === 0 || i.reference_month === 1 : i.reference_month === m) &&
               i.status !== 'not_applicable'
           )
           .map((i) => i.student_id)
@@ -208,7 +214,7 @@ export function DashboardView() {
         students: ssaStudentsInMonth,
       };
     });
-  }, [installments, rentPayments]);
+  }, [installments, rentPayments, academicYear]);
 
   const hpSummary = useMemo(() => {
     const totalRevenue = hpMonthlySeries.reduce((a, b) => a + b.revenue, 0);
@@ -262,7 +268,10 @@ export function DashboardView() {
       const m = idx + 1;
       const matching = installments.filter((i) => {
         if (i.billing_scope === 'SSA') return false;
-        if (i.reference_month !== m) return false;
+        // Em JAN (m === 1), soma a Taxa de Matrícula (reference_month = 0) que substitui Janeiro
+        const monthMatches =
+          m === 1 ? i.reference_month === 0 || i.reference_month === 1 : i.reference_month === m;
+        if (!monthMatches) return false;
         if (i.status === 'not_applicable') return false;
         if (partnerSubjectFilter !== 'ALL') {
           const subId = i.enrollment_id ? enrollmentToSubject.get(i.enrollment_id) : null;
