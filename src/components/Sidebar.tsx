@@ -142,6 +142,15 @@ export function Sidebar({
           Nova Conversa
         </button>
 
+        <button
+          type="button"
+          onClick={() => handleNav('calendar')}
+          className={navItemClass(activeSection === 'calendar')}
+        >
+          <CalendarDays className="h-4 w-4 shrink-0" />
+          Calendário
+        </button>
+
         {/* Grupo Cadastros com mesmo peso dos demais + efeito cortina */}
         <div>
           <button
@@ -196,15 +205,6 @@ export function Sidebar({
             </div>
           </div>
         </div>
-
-        <button
-          type="button"
-          onClick={() => handleNav('calendar')}
-          className={navItemClass(activeSection === 'calendar')}
-        >
-          <CalendarDays className="h-4 w-4 shrink-0" />
-          Calendário
-        </button>
 
         <button
           type="button"
