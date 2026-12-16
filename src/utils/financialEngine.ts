@@ -207,6 +207,8 @@ export async function syncStudentInstallments(params: {
     const ssaEnrollmentFee = roundMoney(
       ssaEnrollments.reduce((acc, e) => acc + (Number(e.enrollment_fee) || 0), 0)
     );
+    // SSA 3 encerra em novembro (prova em novembro) → Dezembro não se aplica
+    const isOnlySsa3 = ssaEnrollments.every((e) => e.modality === 'SSA_3');
 
     for (const m of ACADEMIC_BILLING_MONTHS) {
       const kind = m === 0 ? 'enrollment_fee' : 'tuition';
@@ -220,7 +222,8 @@ export async function syncStudentInstallments(params: {
       }
 
       const isBeforeEnrollment = m > 0 && m < startMonth;
-      const status = isBeforeEnrollment ? 'not_applicable' : 'pending';
+      const isDecemberExcluded = m === 12 && isOnlySsa3;
+      const status = isBeforeEnrollment || isDecemberExcluded ? 'not_applicable' : 'pending';
       const gross = m === 0 ? ssaEnrollmentFee : ssaGrossMonthly;
       const discount = m === 0 ? 0 : ssaDiscountMonthly;
       const net = m === 0 ? ssaEnrollmentFee : ssaNetMonthly;

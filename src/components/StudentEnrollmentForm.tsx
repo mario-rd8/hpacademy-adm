@@ -2546,7 +2546,9 @@ function InstallmentRow({
               onClick={() => onToggle(card)}
               title={
                 isNA
-                  ? 'Anterior à data de matrícula'
+                  ? slot.month === 12
+                    ? 'Não aplicável (SSA 3 encerra em novembro)'
+                    : 'Anterior à data de matrícula'
                   : `${slot.short}: ${formatCurrencyBr(Number(card.net_amount))} (${isPaid ? 'Pago' : 'Pendente'})`
               }
               className={`rounded-lg py-1 px-0.5 text-center border transition-all ${isNA
