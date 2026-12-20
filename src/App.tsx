@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Menu } from 'lucide-react';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { Loader2, LogOut, Menu, ShieldAlert } from 'lucide-react';
+import { AuthProvider, useAuth, type AdmFeatureKey } from './context/AuthContext';
+import { HUB_URL, isRunningOnHpDomain } from './services/supabaseClient';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar, type DrawerSection } from './components/Sidebar';
 import { MiniDashboard } from './components/MiniDashboard';
@@ -73,8 +74,27 @@ const DRAWER_META: Record<
   },
 };
 
+const SECTION_FEATURE_MAP: Partial<Record<Exclude<DrawerSection, null>, AdmFeatureKey>> = {
+  students: 'operational',
+  courses: 'operational',
+  calendar: 'operational',
+  attendance: 'operational',
+  teachers: 'teachers',
+  billing: 'billing',
+  dashboard: 'financial',
+  settings: 'settings',
+};
+
 function AdmWorkspace() {
-  const { session, displayName, loading } = useAuth();
+  const {
+    session,
+    displayName,
+    hasAdmAccess,
+    mustChangePassword,
+    canAccessFeature,
+    loading,
+    signOut,
+  } = useAuth();
   const [activeSection, setActiveSection] = useState<DrawerSection>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -162,6 +182,12 @@ function AdmWorkspace() {
 
   function handleSelectSection(next: DrawerSection) {
     if (next === activeSection) return;
+    if (next) {
+      const requiredFeature = SECTION_FEATURE_MAP[next];
+      if (requiredFeature && !canAccessFeature(requiredFeature)) {
+        return;
+      }
+    }
     guardNavigation(() => {
       setIsDrawerDirty(false);
       saveHandlerRef.current = null;
@@ -205,6 +231,19 @@ function AdmWorkspace() {
     nav?.();
   }
 
+  // SSO: em produção (*.hpacademy.com.br), redireciona automaticamente para o HP Hub se deslogado ou com 1º acesso pendente
+  useEffect(() => {
+    if (loading) return;
+    if (!session && isRunningOnHpDomain()) {
+      const target = `${HUB_URL}/?redirect=${encodeURIComponent(window.location.href)}`;
+      window.location.replace(target);
+      return;
+    }
+    if (session && mustChangePassword && isRunningOnHpDomain()) {
+      window.location.replace(HUB_URL);
+    }
+  }, [loading, session, mustChangePassword]);
+
   if (loading) {
     return (
       <div className="min-h-dvh flex items-center justify-center bg-[#f6f7f9] text-[#012d63] gap-2">
@@ -215,7 +254,57 @@ function AdmWorkspace() {
   }
 
   if (!session) {
+    if (isRunningOnHpDomain()) {
+      return (
+        <div className="min-h-dvh flex items-center justify-center bg-[#012d63] text-white gap-2.5">
+          <Loader2 className="h-5 w-5 animate-spin text-[#eb5b29]" />
+          <span className="text-sm font-semibold">Redirecionando para o HP Academy Hub...</span>
+        </div>
+      );
+    }
     return <LoginScreen />;
+  }
+
+  if (mustChangePassword) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[#012d63] text-white gap-2.5">
+        <Loader2 className="h-5 w-5 animate-spin text-[#eb5b29]" />
+        <span className="text-sm font-semibold">Redirecionando para definir sua nova senha no Hub...</span>
+      </div>
+    );
+  }
+
+  if (!hasAdmAccess) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[#f6f7f9] px-5 py-10">
+        <div className="w-full max-w-md rounded-3xl bg-white border border-[#d0d9e6] p-7 text-center">
+          <div className="mx-auto mb-4 h-12 w-12 rounded-2xl bg-[#eb5b29]/12 text-[#eb5b29] flex items-center justify-center">
+            <ShieldAlert className="h-6 w-6" />
+          </div>
+          <h1 className="text-lg font-bold text-[#012d63]">Acesso não liberado</h1>
+          <p className="text-sm text-[#5a6577] mt-2 leading-relaxed">
+            Olá, <strong>{displayName}</strong>. Sua conta não possui permissão para acessar o{' '}
+            <strong>HP ADM</strong>. Fale com o Mário caso precise de liberação.
+          </p>
+          <div className="mt-6 flex flex-col sm:flex-row gap-2.5 justify-center">
+            <a
+              href={HUB_URL}
+              className="inline-flex items-center justify-center rounded-xl bg-[#012d63] hover:bg-[#001f47] text-white px-5 py-2.5 text-xs font-bold uppercase tracking-wider transition-colors"
+            >
+              Voltar ao HP Hub
+            </a>
+            <button
+              type="button"
+              onClick={signOut}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#d0d9e6] bg-[#f6f7f9] hover:bg-[#e8edf5] text-[#5a6577] px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sair
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   async function handleSendMessage(text: string, attachment?: { name: string; dataUrl: string }) {

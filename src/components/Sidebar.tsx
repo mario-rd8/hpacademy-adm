@@ -9,6 +9,7 @@ import {
   FileBarChart2,
   FolderKanban,
   GraduationCap,
+  LayoutGrid,
   LogOut,
   MessageSquarePlus,
   Receipt,
@@ -17,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { supabase } from '../services/supabaseClient';
+import { HUB_URL, supabase } from '../services/supabaseClient';
 import { EvaFlowBadge } from './EvaFlowBadge';
 
 export type DrawerSection =
@@ -49,7 +50,14 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
-  const { displayName, profile, signOut } = useAuth();
+  const { displayName, jobRole, profile, canAccessFeature, signOut } = useAuth();
+  const canOperational = canAccessFeature('operational');
+  const canTeachers = canAccessFeature('teachers');
+  const canBilling = canAccessFeature('billing');
+  const canFinancial = canAccessFeature('financial');
+  const canSettings = canAccessFeature('settings');
+  const hasAnyCadastro = canOperational || canTeachers;
+
   const isCadastroActive =
     activeSection === 'students' || activeSection === 'teachers' || activeSection === 'courses';
   const [cadastrosOpen, setCadastrosOpen] = useState<boolean>(false);
@@ -142,105 +150,123 @@ export function Sidebar({
           Nova Conversa
         </button>
 
-        <button
-          type="button"
-          onClick={() => handleNav('calendar')}
-          className={navItemClass(activeSection === 'calendar')}
-        >
-          <CalendarDays className="h-4 w-4 shrink-0" />
-          Calendário
-        </button>
-
-        {/* Grupo Cadastros com mesmo peso dos demais + efeito cortina */}
-        <div>
+        {canOperational && (
           <button
             type="button"
-            onClick={() => setCadastrosOpen((v) => !v)}
-            className={`${navItemClass(isCadastroActive && !cadastrosOpen)} justify-between`}
+            onClick={() => handleNav('calendar')}
+            className={navItemClass(activeSection === 'calendar')}
           >
-            <span className="flex items-center gap-2.5">
-              <FolderKanban className="h-4 w-4 shrink-0" />
-              Cadastros
-            </span>
-            <ChevronDown
-              className={`h-4 w-4 shrink-0 transition-transform duration-300 ease-out ${
-                cadastrosOpen ? 'rotate-180' : ''
-              }`}
-            />
+            <CalendarDays className="h-4 w-4 shrink-0" />
+            Calendário
           </button>
+        )}
 
-          {/* Cortina suave com CSS grid-rows */}
-          <div
-            className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              cadastrosOpen ? 'grid-rows-[1fr] opacity-100 mt-1' : 'grid-rows-[0fr] opacity-0'
-            }`}
-          >
-            <div className="overflow-hidden">
-              <div className="ml-4 pl-2.5 border-l border-[#e5e9f0] space-y-0.5 py-0.5">
-                <button
-                  type="button"
-                  onClick={() => handleNav('students')}
-                  className={subItemClass(activeSection === 'students')}
-                >
-                  <GraduationCap className="h-3.5 w-3.5" />
-                  Alunos
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleNav('teachers')}
-                  className={subItemClass(activeSection === 'teachers')}
-                >
-                  <UserCheck className="h-3.5 w-3.5" />
-                  Professores
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleNav('courses')}
-                  className={subItemClass(activeSection === 'courses')}
-                >
-                  <BookOpen className="h-3.5 w-3.5" />
-                  Matérias e Cursos
-                </button>
+        {/* Grupo Cadastros com mesmo peso dos demais + efeito cortina */}
+        {hasAnyCadastro && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setCadastrosOpen((v) => !v)}
+              className={`${navItemClass(isCadastroActive && !cadastrosOpen)} justify-between`}
+            >
+              <span className="flex items-center gap-2.5">
+                <FolderKanban className="h-4 w-4 shrink-0" />
+                Cadastros
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 transition-transform duration-300 ease-out ${
+                  cadastrosOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {/* Cortina suave com CSS grid-rows */}
+            <div
+              className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                cadastrosOpen ? 'grid-rows-[1fr] opacity-100 mt-1' : 'grid-rows-[0fr] opacity-0'
+              }`}
+            >
+              <div className="overflow-hidden">
+                <div className="ml-4 pl-2.5 border-l border-[#e5e9f0] space-y-0.5 py-0.5">
+                  {canOperational && (
+                    <button
+                      type="button"
+                      onClick={() => handleNav('students')}
+                      className={subItemClass(activeSection === 'students')}
+                    >
+                      <GraduationCap className="h-3.5 w-3.5" />
+                      Alunos
+                    </button>
+                  )}
+                  {canTeachers && (
+                    <button
+                      type="button"
+                      onClick={() => handleNav('teachers')}
+                      className={subItemClass(activeSection === 'teachers')}
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      Professores
+                    </button>
+                  )}
+                  {canOperational && (
+                    <button
+                      type="button"
+                      onClick={() => handleNav('courses')}
+                      className={subItemClass(activeSection === 'courses')}
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      Matérias e Cursos
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        )}
 
-        <button
-          type="button"
-          onClick={() => handleNav('attendance')}
-          className={navItemClass(activeSection === 'attendance')}
-        >
-          <ClipboardCheck className="h-4 w-4 shrink-0" />
-          Ata de Aula
-        </button>
+        {canOperational && (
+          <button
+            type="button"
+            onClick={() => handleNav('attendance')}
+            className={navItemClass(activeSection === 'attendance')}
+          >
+            <ClipboardCheck className="h-4 w-4 shrink-0" />
+            Ata de Aula
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => handleNav('dashboard')}
-          className={navItemClass(activeSection === 'dashboard')}
-        >
-          <BarChart3 className="h-4 w-4 shrink-0" />
-          Dashboard
-        </button>
+        {canFinancial && (
+          <button
+            type="button"
+            onClick={() => handleNav('dashboard')}
+            className={navItemClass(activeSection === 'dashboard')}
+          >
+            <BarChart3 className="h-4 w-4 shrink-0" />
+            Dashboard
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => handleNav('billing')}
-          className={navItemClass(activeSection === 'billing')}
-        >
-          <Receipt className="h-4 w-4 shrink-0" />
-          Emitir Cobrança
-        </button>
+        {canBilling && (
+          <button
+            type="button"
+            onClick={() => handleNav('billing')}
+            className={navItemClass(activeSection === 'billing')}
+          >
+            <Receipt className="h-4 w-4 shrink-0" />
+            Emitir Cobrança
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => handleNav('settings')}
-          className={navItemClass(activeSection === 'settings')}
-        >
-          <Settings className="h-4 w-4 shrink-0" />
-          Configurações
-        </button>
+        {canSettings && (
+          <button
+            type="button"
+            onClick={() => handleNav('settings')}
+            className={navItemClass(activeSection === 'settings')}
+          >
+            <Settings className="h-4 w-4 shrink-0" />
+            Configurações
+          </button>
+        )}
 
         <div
           className="w-full flex items-center justify-between rounded-xl px-3 py-2 text-[13px] font-semibold text-[#8a94a6] cursor-not-allowed"
@@ -256,6 +282,16 @@ export function Sidebar({
         </div>
 
         <div className="my-3 border-t border-[#e5e9f0]" />
+
+        <a
+          href={HUB_URL}
+          className="w-full flex items-center justify-between rounded-xl px-3 py-2 text-[13px] font-semibold text-[#012d63] hover:bg-[#012d63]/6 transition-colors"
+        >
+          <span className="flex items-center gap-2.5">
+            <LayoutGrid className="h-4 w-4 text-[#eb5b29]" />
+            Voltar ao HP Hub
+          </span>
+        </a>
 
         <a
           href={CRM_URL}
@@ -290,8 +326,8 @@ export function Sidebar({
               <p className="text-xs font-bold text-[#0f1f38] truncate leading-tight">
                 {displayName}
               </p>
-              <p className="text-[10.5px] text-[#8a94a6] capitalize truncate leading-tight mt-0.5">
-                {profile?.role || 'admin'}
+              <p className="text-[10.5px] text-[#8a94a6] truncate leading-tight mt-0.5">
+                {jobRole}
               </p>
             </div>
           </button>
